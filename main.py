@@ -316,16 +316,23 @@ class AIError(Exception):
 
 
 def _groq_post(payload):
-    try:
-        return requests.post(
-            GROQ_URL,
-            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
-            json=payload,
-            timeout=90,
-        )
-    except requests.RequestException as e:
-        log.error("Нет связи с Groq: %s", e)
-        raise AIError("Не получилось связаться с ИИ. Попробуй ещё раз через минуту.")
+    """Запрос к Groq. При ошибке 429 (лимит) ждём немного и пробуем ещё раз один раз."""
+    for attempt in range(2):
+        try:
+            r = requests.post(
+                GROQ_URL,
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+                json=payload,
+                timeout=90,
+            )
+        except requests.RequestException as e:
+            log.error("Нет связи с Groq: %s", e)
+            raise AIError("Не получилось связаться с ИИ. Попробуй ещё раз через минуту.")
+        if r.status_code != 429 or attempt == 1:
+            return r
+        log.warning("Groq вернул 429, жду 6 секунд и пробую ещё раз")
+        time.sleep(6)
+    return r
 
 
 def ask_ai(messages, system=None, model=None, extra=None, max_tokens=3000):
@@ -595,7 +602,7 @@ def find_ffmpeg():
 
 
 def extract_frames(data, duration=None):
-    """До трёх кадров из видео (JPEG). Если ffmpeg нет — пустой список."""
+    """До двух кадров из видео (JPEG). Меньше кадров — легче запрос и меньше расход лимита. Без ffmpeg — пусто."""
     exe = find_ffmpeg()
     if not exe:
         return []
@@ -605,7 +612,7 @@ def extract_frames(data, duration=None):
         src = os.path.join(tmp, "in.mp4")
         with open(src, "wb") as f:
             f.write(data)
-        for i, part in enumerate((0.15, 0.5, 0.85)):
+        for i, part in enumerate((0.25, 0.7)):
             out = os.path.join(tmp, f"f{i}.jpg")
             cmd = [exe, "-v", "error", "-ss", f"{duration * part:.2f}", "-i", src,
                    "-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "5", "-y", out]
