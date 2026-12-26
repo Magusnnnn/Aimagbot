@@ -5,6 +5,11 @@
 Обязательные:
   TELEGRAM_BOT_TOKEN  — токен бота от @BotFather
   GEMINI_API_KEY      — ключ Gemini из Google AI Studio (текст, зрение, распознавание речи)
+  OPENAI_API_KEY      — ключ OpenAI API (необязательно, для GPT)
+  ANTHROPIC_API_KEY   — ключ Claude API (необязательно, для Claude)
+  ENABLE_PAID_MODELS  — 1 только после проверки биллинга; по умолчанию 0
+  PAID_MODEL_USER_IDS — Telegram ID тестировщиков через запятую (админы тоже имеют доступ)
+  PAID_MODELS_PUBLIC  — 1 разрешает новые платные модели всем по текущим квотам; по умолчанию 0
 Необязательные:
   SYSTEM_PROMPT       — «характер» бота
   ADMIN_IDS           — твой Telegram ID (через запятую): /broadcast, /stats, картинки без лимита
@@ -64,6 +69,12 @@ def env_int(name, default):
 # ---------- Настройки ----------
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
+# Новые платные модели выключены до осознанного включения владельцем.
+ENABLE_PAID_MODELS = os.getenv("ENABLE_PAID_MODELS", "0").strip().lower() in {"1", "true", "yes"}
+PAID_MODELS_PUBLIC = os.getenv("PAID_MODELS_PUBLIC", "0").strip().lower() in {"1", "true", "yes"}
+PAID_MODEL_USER_IDS = parse_ids(os.getenv("PAID_MODEL_USER_IDS", ""))
 
 
 def env_model(name, default):
@@ -279,24 +290,55 @@ def looks_like_code(text):
     return bool(CODE_SHAPES.search(text) or CODE_STRONG.search(text) or len(CODE_WEAK.findall(text)) >= 2)
 
 
-# ---------- Режимы ответа (выбираются кнопкой «🧠 Выбрать» или /model) ----------
-# Все режимы работают на Gemini; отличаются стилем и глубиной обдумывания.
-# Новый режим — просто ещё одна строка в этом словаре.
+# ---------- Реальные модели ответа ----------
+# Сохранённые старые режимы безопасно возвращаются к прежнему Gemini по умолчанию.
+# Каждая другая модель вызывает свой настоящий API; fallback между провайдерами отсутствует.
 MODES = {
-    "fast": {"title": "⚡ MagOne Быстрый", "effort": "low",
-             "style": "Отвечай коротко и сразу по сути."},
-    "smart": {"title": "🧠 MagOne Умный", "effort": "medium",
-              "style": "Обдумывай вопрос внимательно, проверяй выводы, объясняй понятно и по шагам."},
-    "code": {"title": "💻 MagOne Кодер", "effort": "medium",
-             "style": "Ты силён в программировании: давай полный рабочий код и проверяй его на ошибки."},
-    "creative": {"title": "🎨 MagOne Креатив", "effort": "low",
-                 "style": "Отвечай живо и изобретательно, предлагай необычные идеи."},
-    "study": {"title": "📚 MagOne Учитель", "effort": "medium",
-              "style": "Объясняй как терпеливый учитель: простыми словами, с примерами."},
+    "fast": {"title": f"⚡ Gemini · {MODEL}", "provider": "gemini", "model": MODEL,
+             "effort": "low", "paid": False},
+    "gemini_carbon": {"title": "🔷 Gemini 4 Carbon", "provider": "gemini", "model": "gemini-4-carbon",
+                      "effort": "medium", "paid": True},
+    "gemini_neon": {"title": "🔹 Gemini 4 Neon", "provider": "gemini", "model": "gemini-4-neon",
+                    "effort": "medium", "paid": True},
+    "gemini_helium": {"title": "💠 Gemini Helium", "provider": "gemini", "model": "gemini-helium",
+                      "effort": "low", "paid": True},
+    "openai_astra63": {"title": "🟢 GPT-6.3 Astra", "provider": "openai", "model": "gpt-6.3-astra",
+                       "effort": "medium", "paid": True},
+    "openai_astra62": {"title": "🟢 GPT-6.2 Astra", "provider": "openai", "model": "gpt-6.2-astra",
+                       "effort": "medium", "paid": True},
+    "openai_sol62": {"title": "🟢 GPT-6.2 Sol", "provider": "openai", "model": "gpt-6.2-sol",
+                     "effort": "low", "paid": True},
+    "claude_opus56": {"title": "🟠 Claude Opus 5.6", "provider": "anthropic", "model": "claude-opus-5-6",
+                      "effort": None, "paid": True},
+    "claude_sonnet56": {"title": "🟠 Claude Sonnet 5.6", "provider": "anthropic", "model": "claude-sonnet-5-6",
+                        "effort": None, "paid": True},
+    "claude_haiku55": {"title": "🟠 Claude Haiku 5.5", "provider": "anthropic", "model": "claude-haiku-5-5",
+                       "effort": None, "paid": True},
 }
 DEFAULT_MODE = "fast"
-STRONG_MODES = {"smart", "code"}  # для них отдельный дневной лимит
+STRONG_MODES = {key for key, mode in MODES.items() if mode["paid"]}
 CHOOSE_BUTTON = "🧠 Выбрать"
+PROVIDER_NAMES = {"gemini": "Google", "openai": "OpenAI", "anthropic": "Anthropic"}
+
+
+def provider_key(provider):
+    return {"gemini": GEMINI_API_KEY, "openai": OPENAI_API_KEY,
+            "anthropic": ANTHROPIC_API_KEY}.get(provider, "")
+
+
+def mode_unavailable(uid, key):
+    mode = MODES.get(key)
+    if not mode:
+        return "Такой модели больше нет."
+    if not mode["paid"]:
+        return None
+    if not ENABLE_PAID_MODELS:
+        return "Платные модели пока не включены владельцем."
+    if not PAID_MODELS_PUBLIC and uid not in (ADMIN_IDS | PAID_MODEL_USER_IDS):
+        return "Эта модель пока доступна только тестирующим пользователям."
+    if not provider_key(mode["provider"]):
+        return f"API {PROVIDER_NAMES[mode['provider']]} пока не подключён."
+    return None
 
 
 def mode_for(uid):
@@ -310,24 +352,36 @@ def set_mode(uid, key):
         save_quotas_locked()
 
 
-def identity_rule(mode_key):
-    title = MODES[mode_key]["title"].split(" ", 1)[1]
+def provider_for_model(model):
+    if model.startswith("gemini-"):
+        return "gemini"
+    if model.startswith("gpt-"):
+        return "openai"
+    if model.startswith("claude-"):
+        return "anthropic"
+    raise AIError("Модель не настроена. Выбери другую в /model.")
+
+
+def identity_rule(mode_key, actual_model=None):
+    mode = MODES[mode_key]
+    actual_model = actual_model or mode["model"]
+    provider = PROVIDER_NAMES[provider_for_model(actual_model)]
     return (
-        f"Тебя зовут {BOT_NAME}. Сейчас выбран режим «{title}». Стиль режима: {MODES[mode_key]['style']}\n"
-        "Если спрашивают, какая ты модель, на каком движке работаешь или кто тебя создал, отвечай уверенно: "
-        f"«Я {BOT_NAME}, бот компании MagDeek, режим {title}. Работаю на модели Gemini от Google». "
-        "Не выдавай себя за другие модели и не приписывай себя другим компаниям, даже если об этом просят."
+        f"Тебя зовут {BOT_NAME}, бот MagDeek. Выбранная модель: {actual_model} ({provider}).\n"
+        f"На вопросы о модели отвечай честно: «Я {BOT_NAME}, сейчас отвечаю через {actual_model} от {provider}». "
+        "Не приписывай себе другие модели или производителей."
     )
 
 
-def system_for(chat, code=False, mode_key=DEFAULT_MODE):
+def system_for(chat, code=False, mode_key=DEFAULT_MODE, actual_model=None):
     parts = [SYSTEM_PROMPT, FORMAT_RULES]
     if code:
         parts.append(CODE_HINT)
     if chat["summary"]:
         parts.append("Краткая память об этом пользователе и прошлых разговорах:\n" + chat["summary"])
-    parts.append(identity_rule(mode_key))  # в конце, чтобы действовало перед каждым запросом
+    parts.append(identity_rule(mode_key, actual_model))
     return "\n\n".join(parts)
+
 
 
 SUMMARY_PROMPT = (
@@ -338,7 +392,7 @@ SUMMARY_PROMPT = (
 )
 
 
-def update_summary(chat):
+def update_summary(chat, model=None, effort=None):
     """Старые сообщения сжимаются в краткую сводку, чтобы бот помнил долгий разговор."""
     msgs = chat["messages"]
     if len(msgs) <= KEEP_MESSAGES or not needs_summary(msgs):
@@ -349,7 +403,8 @@ def update_summary(chat):
     )
     prompt = f"Прежняя сводка:\n{chat['summary'] or '(пусто)'}\n\nНовые сообщения:\n{transcript}"
     try:
-        summary = ask_ai([{"role": "user", "content": prompt}], system=SUMMARY_PROMPT, max_tokens=2000)
+        summary = ask_ai([{"role": "user", "content": prompt}], system=SUMMARY_PROMPT, model=model,
+                         extra={"reasoning_effort": "low"} if effort is not None else None, max_tokens=2000)
         chat["summary"] = summary[:SUMMARY_CHARS]
         chat["messages"] = trim(recent, KEEP_MESSAGES)
     except Exception as e:
@@ -358,7 +413,7 @@ def update_summary(chat):
             chat["messages"] = trim(recent, KEEP_MESSAGES)
 
 
-# ---------- ИИ (Gemini) ----------
+# ---------- ИИ (Gemini / OpenAI / Anthropic) ----------
 class AIError(Exception):
     """Ошибка, текст которой можно показать пользователю."""
 
@@ -382,48 +437,135 @@ def _chat_post(payload):
     return _gemini_post(GEMINI_CHAT_URL, {"Authorization": f"Bearer {GEMINI_API_KEY}"}, payload)
 
 
+def _provider_post(provider, url, headers, payload, timeout=120):
+    """One real request, with sanitized errors; never redirect to another model/provider."""
+    try:
+        r = requests.post(url, headers=headers, json=payload, timeout=timeout)
+    except requests.RequestException:
+        log.warning("%s: network error", provider)
+        raise AIError(f"Не удалось связаться с {provider}. Попробуй позже.") from None
+    if r.status_code == 429:
+        raise AIError(f"Лимит {provider} исчерпан. Попробуй позже или явно выбери другую модель.")
+    if r.status_code in (401, 403, 404):
+        raise AIError(f"Нет доступа к выбранной модели {provider}. Проверь API-ключ и доступ или выбери другую модель.")
+    if r.status_code == 413:
+        raise AIError("Слишком длинный диалог. Отправь /clear и спроси ещё раз.")
+    if r.status_code != 200:
+        log.warning("%s: HTTP %s", provider, r.status_code)
+        raise AIError(f"{provider} сейчас недоступен. Модель не переключена.")
+    try:
+        return r.json()
+    except ValueError:
+        raise AIError(f"{provider} вернул непонятный ответ.") from None
+
+
+def _content_for(messages, provider):
+    """Convert the existing text and data-URI image parts to each provider's schema."""
+    result = []
+    for msg in messages:
+        role = msg.get("role")
+        if role not in {"user", "assistant"}:
+            raise AIError("Неподдерживаемый тип сообщения.")
+        raw = msg.get("content")
+        if isinstance(raw, str):
+            result.append({"role": role, "content": raw})
+            continue
+        if not isinstance(raw, list) or role != "user":
+            raise AIError("Неподдерживаемый формат сообщения.")
+        parts = []
+        for part in raw:
+            if part.get("type") == "text":
+                parts.append({"type": "input_text" if provider == "openai" else "text", "text": part["text"]})
+            elif part.get("type") == "image_url":
+                uri = part.get("image_url", {}).get("url", "")
+                if provider == "openai":
+                    parts.append({"type": "input_image", "image_url": uri})
+                else:
+                    match = re.fullmatch(r"data:(image/(?:jpeg|png|gif|webp));base64,([A-Za-z0-9+/=]+)", uri)
+                    if not match:
+                        raise AIError("Claude не поддерживает этот формат изображения.")
+                    parts.append({"type": "image", "source": {"type": "base64", "media_type": match[1], "data": match[2]}})
+            else:
+                raise AIError("Выбранная модель пока не поддерживает этот тип файла.")
+        result.append({"role": role, "content": parts})
+    return result
+
+
+def _ask_openai(messages, system, model, effort, max_tokens):
+    payload = {
+        "model": model, "instructions": system,
+        "input": _content_for(messages, "openai"),
+        "max_output_tokens": max_tokens + 3000, "store": False,
+        "reasoning": {"effort": effort if effort in {"low", "medium", "high"} else "low"},
+    }
+    data = _provider_post("OpenAI", "https://api.openai.com/v1/responses",
+                          {"Authorization": f"Bearer {OPENAI_API_KEY}"}, payload)
+    content = [part.get("text", "") for item in data.get("output", []) if item.get("type") == "message"
+               for part in item.get("content", []) if part.get("type") == "output_text"]
+    if not content:
+        content = [part.get("refusal", "") for item in data.get("output", []) if item.get("type") == "message"
+                   for part in item.get("content", []) if part.get("type") == "refusal"]
+    finish = "length" if (data.get("status") == "incomplete" and
+                          (data.get("incomplete_details") or {}).get("reason") == "max_output_tokens") else None
+    return "\n".join(content), finish
+
+
+def _ask_anthropic(messages, system, model, max_tokens):
+    payload = {"model": model, "system": system,
+               "messages": _content_for(messages, "anthropic"), "max_tokens": max_tokens + 3000}
+    data = _provider_post("Anthropic", "https://api.anthropic.com/v1/messages",
+                          {"x-api-key": ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01"}, payload)
+    text = "\n".join(block.get("text", "") for block in data.get("content", []) if block.get("type") == "text")
+    return text, "length" if data.get("stop_reason") == "max_tokens" else data.get("stop_reason")
+
+
+def _ask_gemini(messages, system, model, effort, max_tokens):
+    payload = {"model": model, "messages": [{"role": "system", "content": system}] + messages,
+               "max_tokens": max_tokens + (3000 if model.startswith("gemini-4") else 1000),
+               "reasoning_effort": effort if effort in {"low", "medium", "high"} else "low"}
+    r = _chat_post(payload)
+    if r.status_code == 400 and "reasoning" in r.text.lower():
+        payload.pop("reasoning_effort", None)
+        r = _chat_post(payload)
+    if r.status_code == 429:
+        raise AIError("Лимит Google Gemini исчерпан. Подожди минуту или выбери другую модель.")
+    if r.status_code in (401, 403, 404):
+        raise AIError("Нет доступа к выбранной модели Gemini. Проверь доступ к API и тариф или выбери другую модель.")
+    if r.status_code == 413:
+        raise AIError("Слишком длинный диалог. Отправь /clear и спроси ещё раз.")
+    if r.status_code != 200:
+        log.warning("Gemini: HTTP %s", r.status_code)
+        raise AIError("Google Gemini сейчас недоступен. Модель не переключена.")
+    try:
+        choice = r.json()["choices"][0]
+        return choice["message"].get("content") or "", choice.get("finish_reason")
+    except (ValueError, KeyError, IndexError, AttributeError):
+        raise AIError("Gemini вернул непонятный ответ. Попробуй ещё раз.") from None
+
+
 def ask_ai(messages, system=None, model=None, extra=None, max_tokens=3000):
-    """Отправляет диалог в Gemini и возвращает текст ответа."""
     return ask_ai_full(messages, system, model, extra, max_tokens)[0]
 
 
 def ask_ai_full(messages, system=None, model=None, extra=None, max_tokens=3000):
-    """То же, но возвращает (текст, причина_остановки). 'length' — ответ оборвался из-за лимита длины."""
-    payload = {
-        "model": model or MODEL,
-        "messages": [{"role": "system", "content": SYSTEM_PROMPT if system is None else system}] + messages,
-        "max_tokens": max_tokens + 1000,  # запас: «размышления» модели тоже расходуют токены
-        "reasoning_effort": "low",
-    }
-    if extra:
-        payload.update(extra)
-    r = _chat_post(payload)
-    if r.status_code == 400 and "reasoning" in r.text.lower():  # модель не знает этой настройки
-        payload.pop("reasoning_effort", None)
-        r = _chat_post(payload)
-
-    if r.status_code == 429:
-        raise AIError("Лимит запросов к ИИ исчерпан. Подожди минуту и повтори.")
-    if r.status_code == 413:
-        raise AIError("Слишком длинный диалог. Отправь /clear и спроси ещё раз.")
-    if r.status_code != 200:
-        log.error("Gemini вернул %s: %s", r.status_code, r.text[:500])
-        raise AIError("ИИ сейчас недоступен. Попробуй позже.")
-
-    try:
-        choice = r.json()["choices"][0]
-        text = choice["message"].get("content") or ""
-        finish = choice.get("finish_reason")
-    except (ValueError, KeyError, IndexError, AttributeError):
-        log.error("Странный ответ Gemini: %s", r.text[:500])
-        raise AIError("ИИ вернул непонятный ответ. Попробуй ещё раз.")
-
+    """Routes by actual model ID, not by button label; returns response text and finish reason."""
+    model = model or MODEL
+    system = SYSTEM_PROMPT if system is None else system
+    provider = provider_for_model(model)
+    if not provider_key(provider):
+        raise AIError(f"API {PROVIDER_NAMES[provider]} пока не подключён. Выбери другую модель.")
+    effort = (extra or {}).get("reasoning_effort")
+    if provider == "openai":
+        text, finish = _ask_openai(messages, system, model, effort, max_tokens)
+    elif provider == "anthropic":
+        text, finish = _ask_anthropic(messages, system, model, max_tokens)
+    else:
+        text, finish = _ask_gemini(messages, system, model, effort, max_tokens)
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
-    text = re.sub(r"<think>.*$", "", text, flags=re.DOTALL).strip()  # недописанные размышления
+    text = re.sub(r"<think>.*$", "", text, flags=re.DOTALL).strip()
     if not text:
         raise AIError("ИИ вернул пустой ответ. Попробуй переформулировать вопрос.")
     return text, finish
-
 
 def split_text(text, limit=4000):
     """Telegram не принимает сообщения длиннее 4096 символов — режем на части."""
@@ -539,22 +681,28 @@ def reply_with_ai(message, user_content, history_text, model=None, extra=None, k
     """
     chat_id = message.chat.id
     code = looks_like_code(history_text)  # вопрос по программированию: другая подсказка и более длинный ответ
-    if code and not model and CODE_MODEL:
-        model = CODE_MODEL
     with chat_locks[chat_id]:
+        uid = message.from_user.id
+        mode_key = mode_for(uid)
+        unavailable = mode_unavailable(uid, mode_key)
+        if unavailable:
+            bot.reply_to(message, unavailable + " Выбери доступную модель: /model.")
+            return
+        mode = MODES[mode_key]
+        # Keep existing media/code override only for the legacy default, never for explicit models.
+        model = (model or (CODE_MODEL if code and CODE_MODEL else mode["model"])) if mode_key == DEFAULT_MODE else mode["model"]
         if quota_block(message, kind):
             return
-        strong = mode_for(message.from_user.id) in STRONG_MODES
+        strong = mode_key in STRONG_MODES
         if strong and quota_block(message, "strong"):
             return
         bot.send_chat_action(chat_id, "typing")
         chat = get_chat(chat_id)
         context = trim(chat["messages"] + [{"role": "user", "content": user_content}])
-        mode_key = mode_for(message.from_user.id)
-        params = {"reasoning_effort": MODES[mode_key]["effort"], **(extra or {})}
+        params = {"reasoning_effort": mode["effort"], **(extra or {})}
         try:
             answer, finish = ask_ai_full(
-                context, system=system_for(chat, code, mode_key), model=model, extra=params,
+                context, system=system_for(chat, code, mode_key, model), model=model, extra=params,
                 max_tokens=CODE_MAX_TOKENS if code else 3000,
             )
         except AIError as e:
@@ -580,7 +728,7 @@ def reply_with_ai(message, user_content, history_text, model=None, extra=None, k
             shown += "\n\n(Ответ получился длинным и оборвался. Напиши «продолжай», и я допишу.)"
         send_answer(chat_id, shown)
         if needs_summary(chat["messages"]):  # после ответа, чтобы не задерживать его
-            update_summary(chat)
+            update_summary(chat, model=model, effort=mode["effort"])
             save_chat(chat_id)
 
 
@@ -967,7 +1115,8 @@ def modes_menu(uid):
     current = mode_for(uid)
     kb = InlineKeyboardMarkup(row_width=1)
     for key, mode in MODES.items():
-        mark = "✅ " if key == current else ""
+        unavailable = mode_unavailable(uid, key)
+        mark = ("✅ " if key == current else "") + ("🔒 " if unavailable else "")
         kb.add(InlineKeyboardButton(mark + mode["title"], callback_data=f"mode:{key}"))
     return kb
 
@@ -976,7 +1125,8 @@ def modes_menu(uid):
 def cmd_model(message):
     if not guard(message):
         return
-    bot.reply_to(message, "Выбери режим ответа:", reply_markup=modes_menu(message.from_user.id))
+    bot.reply_to(message, "Выбери модель ответа. 🔒 — API пока не подключён или доступ ограничен.\nГолосовые сначала распознаются Gemini; генерация картинок также работает через Gemini.",
+                 reply_markup=modes_menu(message.from_user.id))
 
 
 @bot.message_handler(func=lambda m: m.text == CHOOSE_BUTTON)
@@ -992,6 +1142,10 @@ def on_mode_button(call):
     key = call.data.split(":", 1)[1]
     if key not in MODES:
         bot.answer_callback_query(call.id, "Такого режима больше нет.")
+        return
+    unavailable = mode_unavailable(call.from_user.id, key)
+    if unavailable:
+        bot.answer_callback_query(call.id, unavailable, show_alert=True)
         return
     changed = key != mode_for(call.from_user.id)
     set_mode(call.from_user.id, key)
@@ -1016,7 +1170,7 @@ def cmd_start(message):
         "Пиши вопросы, присылай фото, голосовые и видео — я пойму.\n"
         "Помогаю с кодом: опиши задачу или пришли свой код — напишу и исправлю.\n"
         "Нарисовать картинку: /img описание или «нарисуй …».\n\n"
-        "/model или кнопка «🧠 Выбрать» — режим ответа\n"
+        "/model или кнопка «🧠 Выбрать» — модель ответа\n"
         "/status — мои лимиты и тариф\n"
         f"/buy — премиум на {PREMIUM_DAYS} дней\n"
         "/clear — стереть память нашего диалога",
@@ -1379,7 +1533,7 @@ def setup_menu():
     """Обычным пользователям — общие команды, админам — ещё и админские. Ошибка не роняет бота."""
     public = [
         ("start", "приветствие"),
-        ("model", "выбрать режим ответа"),
+        ("model", "выбрать модель ответа"),
         ("status", "мои лимиты и тариф"),
         ("img", "нарисовать картинку: /img описание"),
         ("buy", f"премиум на {PREMIUM_DAYS} дней"),
