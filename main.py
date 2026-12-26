@@ -5,6 +5,7 @@
 Обязательные:
   TELEGRAM_BOT_TOKEN  — токен бота от @BotFather
   GEMINI_API_KEY      — ключ Gemini из Google AI Studio (текст, зрение, распознавание речи)
+Необязательные дополнительные API:
   GROQ_API_KEY        — ключ https://console.groq.com/keys, тариф Free Plan: GPT-OSS и Qwen
   OPENROUTER_API_KEY  — ключ https://openrouter.ai/settings/keys, только бесплатные :free модели
   ANTHROPIC_API_KEY   — необязательный платный ключ Claude API (не является бесплатным)
@@ -21,7 +22,7 @@
   PREMIUM_STARS       — цена премиума в звёздах Telegram (30; 0 — выключить оплату звёздами)
   PREMIUM_DAYS        — срок премиума за одну оплату (30)
   QUOTA_FILE          — где хранятся лимиты и премиум (quotas.json)
-  PROVIDER_TOKEN      — токен платёжного провайдера из BotFather (Payments): включает оплату картой
+  PROVIDER_TOKEN      — устаревшая настройка; оплата картой отключена
   CARD_PRICE, CARD_CURRENCY — цена картой в минимальных единицах (199 = 1,99) и валюта (USD)
   CODE_MODEL          — другая модель для вопросов по программированию (необязательно)
   ALLOWED_USER_IDS    — если задано, бот отвечает только этим людям
@@ -948,7 +949,7 @@ def quota_block(message, kind):
     if used_today(uid, kind) < limit:
         return False
     tier = "премиум" if is_premium(uid) else "бесплатный"
-    if kind in {"strong", "text"} and not is_premium(uid):
+    if kind in {"strong", "text"} and not is_premium(uid) and stars_enabled():
         kb = InlineKeyboardMarkup()
         kb.add(InlineKeyboardButton(f"⭐ Премиум — {PREMIUM_STARS} звёзд", callback_data="buy:stars"))
         label = "запросов к сильным моделям" if kind == "strong" else "текстовых сообщений"
@@ -1170,13 +1171,15 @@ def cmd_model(message):
     if not guard(message):
         return
     uid = message.from_user.id
-    allowance = ("Безлимит VIP" if is_vip(uid) else
+    allowance = ("Безлимит VIP в боте" if is_vip(uid) else
                  f"Сообщения: {used_today(uid, 'text')}/{limits_for(uid)['text']} за сегодня.")
     bot.reply_to(message, "Выбери ИИ-модель.\n" + allowance +
                  "\nБесплатные API: Gemini, GPT-OSS от OpenAI, Qwen, DeepSeek, Kimi, Llama, GLM и Nemotron. "
                  "Работают в пределах бесплатных тарифов провайдеров. Claude — отдельный платный API, не бесплатная модель. "
                  "🔒 — ключ пока не подключён или доступ ограничен. В MagOne 30 сообщений в сутки бесплатно (общий счётчик при смене модели); "
-                 "больше — /buy. Фото и видео: Gemini; голосовые распознаются Gemini. Генерация картинок — отдельно.",
+                 "больше — /buy. Фото и видео: Gemini; голосовые распознаются Gemini. Генерация картинок — отдельно. "
+                 "Выбранному API отправляются сообщения и контекст диалога; /clear очищает память бота. "
+                 "Не отправляй пароли, ключи и личные данные. У провайдеров есть собственные общие ограничения.",
                  reply_markup=modes_menu(uid))
 
 
@@ -1302,8 +1305,9 @@ def stars_enabled():
 
 def terms_text():
     return (f"MagOne Premium: {PREMIUM_STARS} ⭐ за {PREMIUM_DAYS} дней, разовая оплата без автопродления. "
-            f"Сильные модели: {FREE_LIMITS['strong']} запросов/сутки бесплатно, "
-            f"{PREMIUM_LIMITS['strong']} на премиуме. Один общий лимит на все сильные модели. "
+            f"Текст: {FREE_LIMITS['text']} сообщений/сутки бесплатно, "
+            f"{PREMIUM_LIMITS['text']} на премиуме. Один общий текстовый лимит для всех моделей. "
+            f"Дополнительный предел сильных моделей: {FREE_LIMITS['strong']}/{PREMIUM_LIMITS['strong']} в сутки. "
             "Лимиты MagOne обновляются в 00:00 UTC; бесплатные тарифы API имеют отдельные общие лимиты. "
             "Премиум увеличивает лимиты бота, но не гарантирует доступ у провайдера. "
             f"По вопросам доступа, платежей и возвратов: {PAYMENT_SUPPORT} или /paysupport.")
@@ -1433,7 +1437,7 @@ def cmd_status(message):
         return
     uid = message.from_user.id
     if is_vip(uid):
-        bot.reply_to(message, "Безлимит: лимитов нет. Тариф: VIP.")
+        bot.reply_to(message, "Тариф: VIP. В боте нет лимита; ограничения API провайдера действуют.")
         return
     lim = limits_for(uid)
     lines = [f"{LIMIT_LABELS[k]}: {used_today(uid, k)}/{lim[k]} сегодня" for k in ("text", "strong", "image", "vision", "voice")]
@@ -1441,6 +1445,7 @@ def cmd_status(message):
         lines.insert(0, f"Тариф: премиум до {premium_until_text(uid)}")
     else:
         lines.insert(0, "Тариф: бесплатный. Премиум — /buy")
+    lines.append("Текстовый лимит общий для всех моделей; лимиты API провайдеров действуют отдельно.")
     bot.reply_to(message, "\n".join(lines))
 
 
@@ -1488,8 +1493,24 @@ def on_text(message):
     reply_with_ai(message, message.text, message.text)
 
 
+def check_media_mode(message, is_vision):
+    """Прежде чем скачивать файл или обращаться к распознаванию, проверяем выбранный режим."""
+    uid = message.from_user.id
+    key = mode_for(uid)
+    unavailable = mode_unavailable(uid, key)
+    if unavailable:
+        bot.reply_to(message, unavailable + " Выбери доступную модель: /model.")
+        return False
+    if is_vision and not MODES[key]["vision"]:
+        bot.reply_to(message, "Эта модель принимает текст. Для фото или видео выбери Gemini через /model.")
+        return False
+    if MODES[key]["strong"] and quota_block(message, "strong"):
+        return False
+    return True
+
+
 def handle_image(message, file_id, file_size, mime):
-    if quota_block(message, "vision"):
+    if not check_media_mode(message, True) or quota_block(message, "vision"):
         return
     if file_size and file_size > MAX_IMAGE_BYTES:
         bot.reply_to(message, "Картинка слишком большая (до 3 МБ). Пришли её как обычное фото, не файлом.")
@@ -1536,7 +1557,7 @@ def process_media(message, obj, filename, is_video):
 def _media_job(message, obj, filename, is_video):
     """Голосовое, аудио или видео: расшифровываем звук (и смотрим кадры), потом отвечаем."""
     kind = "vision" if is_video else "voice"
-    if quota_block(message, kind):
+    if not check_media_mode(message, is_video) or quota_block(message, kind):
         return
     try:
         if getattr(obj, "file_size", None) and obj.file_size > MAX_MEDIA_BYTES:
