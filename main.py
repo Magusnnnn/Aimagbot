@@ -7,9 +7,9 @@
   GEMINI_API_KEY      — ключ Gemini из Google AI Studio (текст, зрение, распознавание речи)
   OPENAI_API_KEY      — ключ OpenAI API (необязательно, для GPT)
   ANTHROPIC_API_KEY   — ключ Claude API (необязательно, для Claude)
-  ENABLE_PAID_MODELS  — 1 только после проверки биллинга; по умолчанию 0
+  ENABLE_PAID_MODELS  — 0 для аварийного отключения сильных моделей; по умолчанию 1
   PAID_MODEL_USER_IDS — Telegram ID тестировщиков через запятую (админы тоже имеют доступ)
-  PAID_MODELS_PUBLIC  — 1 разрешает новые платные модели всем по текущим квотам; по умолчанию 0
+  PAID_MODELS_PUBLIC  — 0 ограничивает сильные модели тестировщиками; по умолчанию 1
 Необязательные:
   SYSTEM_PROMPT       — «характер» бота
   ADMIN_IDS           — твой Telegram ID (через запятую): /broadcast, /stats, картинки без лимита
@@ -71,9 +71,10 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
-# Новые платные модели выключены до осознанного включения владельцем.
-ENABLE_PAID_MODELS = os.getenv("ENABLE_PAID_MODELS", "0").strip().lower() in {"1", "true", "yes"}
-PAID_MODELS_PUBLIC = os.getenv("PAID_MODELS_PUBLIC", "0").strip().lower() in {"1", "true", "yes"}
+# Владелец разрешил доступ всем: 20 запросов сильных моделей бесплатно в день.
+# Переменные 0 позволяют немедленно отключить/ограничить платные модели.
+ENABLE_PAID_MODELS = os.getenv("ENABLE_PAID_MODELS", "1").strip().lower() in {"1", "true", "yes"}
+PAID_MODELS_PUBLIC = os.getenv("PAID_MODELS_PUBLIC", "1").strip().lower() in {"1", "true", "yes"}
 PAID_MODEL_USER_IDS = parse_ids(os.getenv("PAID_MODEL_USER_IDS", ""))
 
 
@@ -89,7 +90,7 @@ STT_MODEL = env_model("STT_MODEL", MODEL)  # голос -> текст
 IMAGE_MODEL = env_model("GEMINI_IMAGE_MODEL", "gemini-nano-banana-2.1")  # картинки
 FREE_LIMITS = {"text": env_int("FREE_TEXT", 50), "image": env_int("FREE_IMAGES", 5),
                "vision": env_int("FREE_VISION", 5), "voice": env_int("FREE_VOICE", 5),
-               "strong": env_int("FREE_STRONG", 50)}
+               "strong": 20}
 PREMIUM_LIMITS = {"text": env_int("PREMIUM_TEXT", 300), "image": env_int("PREMIUM_IMAGES", 30),
                   "vision": env_int("PREMIUM_VISION", 50), "voice": env_int("PREMIUM_VOICE", 50),
                   "strong": env_int("PREMIUM_STRONG", 300)}
@@ -134,6 +135,7 @@ if not BOT_TOKEN or not GEMINI_API_KEY:
 
 bot = telebot.TeleBot(BOT_TOKEN, num_threads=4)
 chat_locks = defaultdict(threading.Lock)  # сообщения одного чата идут по очереди
+user_ai_locks = defaultdict(threading.Lock)  # один запрос пользователя, даже из разных чатов
 
 
 def clip(text, limit=CLIP_CHARS):
@@ -317,6 +319,7 @@ MODES = {
 }
 DEFAULT_MODE = "fast"
 STRONG_MODES = {key for key, mode in MODES.items() if mode["paid"]}
+STRONG_MODEL_IDS = {MODES[k]["model"] for k in STRONG_MODES}
 CHOOSE_BUTTON = "🧠 Выбрать"
 PROVIDER_NAMES = {"gemini": "Google", "openai": "OpenAI", "anthropic": "Anthropic"}
 
@@ -681,8 +684,8 @@ def reply_with_ai(message, user_content, history_text, model=None, extra=None, k
     """
     chat_id = message.chat.id
     code = looks_like_code(history_text)  # вопрос по программированию: другая подсказка и более длинный ответ
-    with chat_locks[chat_id]:
-        uid = message.from_user.id
+    uid = message.from_user.id
+    with user_ai_locks[uid], chat_locks[chat_id]:
         mode_key = mode_for(uid)
         unavailable = mode_unavailable(uid, mode_key)
         if unavailable:
@@ -693,7 +696,7 @@ def reply_with_ai(message, user_content, history_text, model=None, extra=None, k
         model = (model or (CODE_MODEL if code and CODE_MODEL else mode["model"])) if mode_key == DEFAULT_MODE else mode["model"]
         if quota_block(message, kind):
             return
-        strong = mode_key in STRONG_MODES
+        strong = mode_key in STRONG_MODES or model in STRONG_MODEL_IDS
         if strong and quota_block(message, "strong"):
             return
         bot.send_chat_action(chat_id, "typing")
@@ -717,9 +720,7 @@ def reply_with_ai(message, user_content, history_text, model=None, extra=None, k
             {"role": "user", "content": clip(history_text, CODE_CLIP_CHARS if code else CLIP_CHARS)},
             {"role": "assistant", "content": clip(answer, CODE_CLIP_CHARS if "```" in answer else CLIP_CHARS)},
         ]
-        quota_spend(message.from_user.id, kind)
-        if strong:
-            quota_spend(message.from_user.id, "strong")
+        quota_spend_many(uid, (kind, "strong") if strong else (kind,))
         save_chat(chat_id)
         shown = answer
         if finish == "length":  # ответ упёрся в лимит длины
@@ -850,7 +851,7 @@ IMAGE_PROMPT_SYSTEM = (
 
 # ---------- Лимиты и премиум ----------
 quota_lock = threading.Lock()
-LIMIT_LABELS = {"text": "сообщения", "image": "картинки", "vision": "фото и видео", "voice": "голосовые", "strong": "сильные режимы (Умный и Кодер)"}
+LIMIT_LABELS = {"text": "сообщения", "image": "картинки", "vision": "фото и видео", "voice": "голосовые", "strong": "сильные модели"}
 
 
 def today_key():
@@ -866,10 +867,13 @@ def load_quotas():
             "usage": {str(k): {str(a): int(b) for a, b in v.items()} for k, v in data.get("usage", {}).items()},
             "vip": [str(x) for x in data.get("vip", [])],
             "payments": [p for p in data.get("payments", []) if isinstance(p, dict)],
+            # Не удаляем идентификаторы обработанных платежей при сокращении журнала.
+            "payment_ids": list(dict.fromkeys([str(x) for x in data.get("payment_ids", []) if x] +
+                [str(p["charge_id"]) for p in data.get("payments", []) if isinstance(p, dict) and p.get("charge_id")])),
             "models": {str(k): str(v) for k, v in data.get("models", {}).items()},
         }
     except (OSError, ValueError, TypeError, AttributeError):
-        return {"premium": {}, "usage": {}, "vip": [], "payments": [], "models": {}}
+        return {"premium": {}, "usage": {}, "vip": [], "payments": [], "payment_ids": [], "models": {}}
 
 
 quota_state = load_quotas()
@@ -883,9 +887,13 @@ def save_quotas_locked():
         tmp = QUOTA_FILE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(quota_state, f)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, QUOTA_FILE)
+        return True
     except OSError as e:
         log.error("Не удалось сохранить лимиты: %s", e)
+        return False
 
 
 def is_premium(uid):
@@ -914,21 +922,30 @@ def quota_block(message, kind):
     if used_today(uid, kind) < limit:
         return False
     tier = "премиум" if is_premium(uid) else "бесплатный"
-    bot.reply_to(
-        message,
-        f"На сегодня лимит ({tier}): {LIMIT_LABELS[kind]} — {limit} в день. "
-        "Завтра он обновится. Больше можно через /buy.",
-    )
+    if kind == "strong" and not is_premium(uid):
+        kb = InlineKeyboardMarkup()
+        kb.add(InlineKeyboardButton(f"⭐ Премиум — {PREMIUM_STARS} звёзд", callback_data="buy:stars"))
+        bot.reply_to(message, f"Ты использовал все {limit} бесплатных запросов к сильным моделям за сегодня. "
+                     "Оформи премиум для большего лимита или дождись 00:00 UTC (06:00 в Кыргызстане). "
+                     "Обычная модель остаётся доступной по своему лимиту: /model.", reply_markup=kb)
+    else:
+        bot.reply_to(message, f"На сегодня лимит ({tier}): {LIMIT_LABELS[kind]} — {limit} в день. "
+                     "Завтра он обновится. Больше можно через /buy.")
     return True
 
 
-def quota_spend(uid, kind):
+def quota_spend_many(uid, kinds):
     if is_vip(uid):
         return
     with quota_lock:
         bucket = quota_state["usage"].setdefault(f"{uid}|{today_key()}", {})
-        bucket[kind] = bucket.get(kind, 0) + 1
+        for kind in set(kinds):
+            bucket[kind] = bucket.get(kind, 0) + 1
         save_quotas_locked()
+
+
+def quota_spend(uid, kind):
+    quota_spend_many(uid, (kind,))
 
 
 def enhance_image_prompt(request):
@@ -1125,8 +1142,14 @@ def modes_menu(uid):
 def cmd_model(message):
     if not guard(message):
         return
-    bot.reply_to(message, "Выбери модель ответа. 🔒 — API пока не подключён или доступ ограничен.\nГолосовые сначала распознаются Gemini; генерация картинок также работает через Gemini.",
-                 reply_markup=modes_menu(message.from_user.id))
+    uid = message.from_user.id
+    allowance = ("Безлимит VIP" if is_vip(uid) else
+                 f"Сильные модели: {used_today(uid, 'strong')}/{limits_for(uid)['strong']} за сегодня.")
+    bot.reply_to(message, "Выбери модель ответа.\n" + allowance +
+                 "\nБесплатно — 20 запросов к сильным моделям в сутки (общий лимит). "
+                 "Дальше — премиум /buy. 🔒 — API пока не подключён или доступ ограничен. "
+                 "Голосовые сначала распознаются Gemini, генерация картинок также через Gemini.",
+                 reply_markup=modes_menu(uid))
 
 
 @bot.message_handler(func=lambda m: m.text == CHOOSE_BUTTON)
@@ -1231,9 +1254,10 @@ def cmd_broadcast(message):
     threading.Thread(target=run_broadcast, args=(message.chat.id, text), daemon=True).start()
 
 
-# ---------- Премиум (оплата картой и/или звёздами Telegram) ----------
+# ---------- Премиум: только Telegram Stars (XTR) ----------
 PAYLOAD_STARS = "premium:stars"
-PAYLOAD_CARD = "premium:card"
+PAYLOAD_CARD = "premium:card"  # старые кнопки распознаются, но больше не принимаются
+PAYMENT_SUPPORT = "@torfinos"
 
 
 def premium_until_text(uid):
@@ -1241,99 +1265,121 @@ def premium_until_text(uid):
 
 
 def card_enabled():
-    return bool(PROVIDER_TOKEN) and CARD_PRICE > 0
+    return False
 
 
 def stars_enabled():
-    return PREMIUM_STARS > 0
+    return PREMIUM_STARS > 0 and PREMIUM_DAYS > 0
 
 
-def card_price_text():
-    return f"{CARD_PRICE / 100:.2f} {CARD_CURRENCY}"
+def terms_text():
+    return (f"MagOne Premium: {PREMIUM_STARS} ⭐ за {PREMIUM_DAYS} дней, разовая оплата без автопродления. "
+            f"Сильные модели: {FREE_LIMITS['strong']} запросов/сутки бесплатно, "
+            f"{PREMIUM_LIMITS['strong']} на премиуме. Один общий лимит на все сильные модели. "
+            "Лимиты обновляются в 00:00 UTC; доступность моделей зависит от подключённых API и их ограничений. "
+            f"По вопросам доступа, платежей и возвратов: {PAYMENT_SUPPORT} или /paysupport.")
 
 
-def send_invoice_for(chat_id, method):
+def premium_offer(chat_id):
+    if not stars_enabled():
+        bot.send_message(chat_id, "Оплата пока не подключена. Загляни позже.")
+        return
+    kb = InlineKeyboardMarkup()
+    kb.add(InlineKeyboardButton(f"Согласен, купить за {PREMIUM_STARS} ⭐", callback_data="buy:accept_stars"))
+    bot.send_message(chat_id, terms_text(), reply_markup=kb)
+
+
+def send_invoice_for(chat_id, method="stars"):
+    if method != "stars" or not stars_enabled():
+        return
     title = f"Премиум на {PREMIUM_DAYS} дней"
-    description = "Лимиты в 10 раз больше: сообщения, картинки, фото, голосовые и видео."
-    if method == "card":
-        bot.send_invoice(
-            chat_id, title=title, description=description, invoice_payload=PAYLOAD_CARD,
-            provider_token=PROVIDER_TOKEN, currency=CARD_CURRENCY,
-            prices=[LabeledPrice(label=title, amount=CARD_PRICE)],
-        )
-    else:
-        bot.send_invoice(
-            chat_id, title=title, description=description, invoice_payload=PAYLOAD_STARS,
-            provider_token="", currency="XTR",  # для Telegram Stars провайдер не нужен
-            prices=[LabeledPrice(label=title, amount=PREMIUM_STARS)],
-        )
+    description = (f"До {PREMIUM_LIMITS['strong']} запросов к доступным сильным моделям в сутки, "
+                   "повышенные лимиты других функций. Без автопродления.")
+    bot.send_invoice(chat_id, title=title, description=description, invoice_payload=PAYLOAD_STARS,
+                     provider_token="", currency="XTR", prices=[LabeledPrice(label=title, amount=PREMIUM_STARS)],
+                     start_parameter="premium")
+
+
+@bot.message_handler(commands=["terms"])
+def cmd_terms(message):
+    if is_allowed(message):
+        bot.reply_to(message, terms_text())
+
+
+@bot.message_handler(commands=["paysupport", "support"])
+def cmd_paysupport(message):
+    if is_allowed(message):
+        bot.reply_to(message, f"Поддержка MagOne по оплате: {PAYMENT_SUPPORT}. Укажи Telegram ID (/id), "
+                     "дату и номер квитанции. Не отправляй пароли или API-ключи. "
+                     "Возвраты проверяет владелец бота, не поддержка Telegram.")
 
 
 @bot.message_handler(commands=["buy", "premium"])
 def cmd_buy(message):
     if not guard(message):
         return
-    methods = (["card"] if card_enabled() else []) + (["stars"] if stars_enabled() else [])
-    if not methods:
-        bot.reply_to(message, "Оплата пока не подключена. Загляни позже.")
+    if message.chat.id <= 0:
+        bot.reply_to(message, "Открой личный чат с MagOne и введи /buy.")
         return
-    if len(methods) == 1:
-        send_invoice_for(message.chat.id, methods[0])
-        return
-    kb = InlineKeyboardMarkup()
-    kb.add(
-        InlineKeyboardButton(f"💳 Картой — {card_price_text()}", callback_data="buy:card"),
-        InlineKeyboardButton(f"⭐ Звёздами — {PREMIUM_STARS}", callback_data="buy:stars"),
-    )
-    bot.reply_to(message, f"Премиум на {PREMIUM_DAYS} дней. Выбери способ оплаты:", reply_markup=kb)
+    premium_offer(message.chat.id)
 
 
-@bot.callback_query_handler(func=lambda c: c.data in ("buy:card", "buy:stars"))
+@bot.callback_query_handler(func=lambda c: c.data in ("buy:card", "buy:stars", "buy:accept_stars"))
 def on_buy_button(call):
-    method = call.data.split(":")[1]
     if ALLOWED_USERS and call.from_user.id not in ALLOWED_USERS:
         bot.answer_callback_query(call.id, "Бот приватный.")
         return
-    if (method == "card" and not card_enabled()) or (method == "stars" and not stars_enabled()):
-        bot.answer_callback_query(call.id, "Этот способ сейчас недоступен.")
+    if call.data == "buy:card" or not stars_enabled():
+        bot.answer_callback_query(call.id, "Доступна только оплата Telegram Stars через /buy.")
+        return
+    if call.message.chat.id <= 0 or call.message.chat.id != call.from_user.id:
+        bot.answer_callback_query(call.id, "Открой личный чат с ботом и введи /buy.")
         return
     bot.answer_callback_query(call.id)
-    send_invoice_for(call.message.chat.id, method)
+    if call.data == "buy:accept_stars":
+        send_invoice_for(call.message.chat.id)
+    else:
+        premium_offer(call.message.chat.id)
 
 
 @bot.pre_checkout_query_handler(func=lambda q: True)
 def on_pre_checkout(query):
-    if query.invoice_payload == PAYLOAD_STARS:
-        ok = stars_enabled() and query.currency == "XTR" and query.total_amount == PREMIUM_STARS
-    elif query.invoice_payload == PAYLOAD_CARD:
-        ok = card_enabled() and query.currency == CARD_CURRENCY and query.total_amount == CARD_PRICE
-    else:
-        ok = False
-    bot.answer_pre_checkout_query(
-        query.id, ok=ok,
-        error_message=None if ok else "Оплата не прошла. Попробуй ещё раз через /buy.",
-    )
+    ok = (stars_enabled() and query.invoice_payload == PAYLOAD_STARS and query.currency == "XTR" and
+          query.total_amount == PREMIUM_STARS and (not ALLOWED_USERS or query.from_user.id in ALLOWED_USERS))
+    bot.answer_pre_checkout_query(query.id, ok=ok,
+        error_message=None if ok else "Оплата недоступна. Открой /buy и попробуй ещё раз.")
 
 
 @bot.message_handler(content_types=["successful_payment"])
 def on_paid(message):
     payment = message.successful_payment
-    if payment.invoice_payload not in (PAYLOAD_STARS, PAYLOAD_CARD):
-        return
     uid = message.from_user.id
-    method = "stars" if payment.invoice_payload == PAYLOAD_STARS else "card"
+    cid = str(getattr(payment, "telegram_payment_charge_id", "") or "")
+    if (not cid or payment.invoice_payload != PAYLOAD_STARS or payment.currency != "XTR" or
+            payment.total_amount != PREMIUM_STARS):
+        log.warning("Неожиданный платёж MagOne: uid=%s; требуется проверка поддержки", uid)
+        bot.reply_to(message, "Платёж требует проверки. Обратись /paysupport с квитанцией.")
+        return
     with quota_lock:
-        start = max(time.time(), quota_state["premium"].get(str(uid), 0))  # продление прибавляется к сроку
-        quota_state["premium"][str(uid)] = start + PREMIUM_DAYS * 86400
-        quota_state["payments"].append({
-            "uid": uid, "method": method, "amount": payment.total_amount, "currency": payment.currency,
-            "charge_id": payment.telegram_payment_charge_id, "time": int(time.time()),
-        })
-        del quota_state["payments"][:-300]  # храним последние 300 оплат (нужны для возвратов и споров)
-        save_quotas_locked()
-    log.info("Оплата премиума (%s): пользователь %s, %s %s", method, uid, payment.total_amount, payment.currency)
-    bot.reply_to(message, f"Спасибо! Премиум активен до {premium_until_text(uid)}.")
-
+        ids = quota_state.setdefault("payment_ids", [])
+        duplicate = cid in ids or any(p.get("charge_id") == cid for p in quota_state["payments"])
+        if not duplicate:
+            start = max(time.time(), quota_state["premium"].get(str(uid), 0))
+            quota_state["premium"][str(uid)] = start + PREMIUM_DAYS * 86400
+            ids.append(cid)
+            quota_state["payments"].append({"uid": uid, "method": "stars", "amount": payment.total_amount,
+                "currency": "XTR", "charge_id": cid, "time": int(time.time())})
+            del quota_state["payments"][:-300]
+        saved = save_quotas_locked()
+        if not saved:
+            saved = save_quotas_locked()
+    if not saved:
+        log.error("Платёж принят, сохранение не подтверждено: uid=%s", uid)
+        bot.reply_to(message, "Платёж получен, но сохранение не подтверждено. Обратись /paysupport с квитанцией.")
+    elif duplicate:
+        bot.reply_to(message, "Эта оплата уже обработана. Срок премиума можно проверить через /status.")
+    else:
+        bot.reply_to(message, f"Спасибо! Премиум активен до {premium_until_text(uid)}.")
 
 @bot.message_handler(commands=["payments"])
 def cmd_payments(message):
@@ -1537,6 +1583,8 @@ def setup_menu():
         ("status", "мои лимиты и тариф"),
         ("img", "нарисовать картинку: /img описание"),
         ("buy", f"премиум на {PREMIUM_DAYS} дней"),
+        ("terms", "условия премиума"),
+        ("paysupport", "поддержка по оплате"),
         ("clear", "стереть память диалога"),
         ("id", "узнать свой Telegram ID"),
         ("help", "помощь"),
@@ -1570,4 +1618,4 @@ if __name__ == "__main__":
     log.info("Оплата: картой — %s, звёздами — %s", "да" if card_enabled() else "нет", "да" if stars_enabled() else "нет")
     bot.remove_webhook()  # на случай, если раньше был включён webhook
     setup_menu()
-    bot.infinity_polling(skip_pending=True)
+    bot.infinity_polling(skip_pending=False)  # не терять successful_payment при недолгом рестарте
