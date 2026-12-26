@@ -5,8 +5,10 @@
 Обязательные:
   TELEGRAM_BOT_TOKEN  — токен бота от @BotFather
   GEMINI_API_KEY      — ключ Gemini из Google AI Studio (текст, зрение, распознавание речи)
-  OPENAI_API_KEY      — ключ OpenAI API (необязательно, для GPT)
-  ANTHROPIC_API_KEY   — ключ Claude API (необязательно, для Claude)
+  GROQ_API_KEY        — ключ https://console.groq.com/keys, тариф Free Plan: GPT-OSS и Qwen
+  OPENROUTER_API_KEY  — ключ https://openrouter.ai/settings/keys, только бесплатные :free модели
+  ANTHROPIC_API_KEY   — необязательный платный ключ Claude API (не является бесплатным)
+  ENABLE_CLAUDE_API   — 1 только при явном решении владельца оплачивать Claude; по умолчанию 0
   ENABLE_PAID_MODELS  — 0 для аварийного отключения сильных моделей; по умолчанию 1
   PAID_MODEL_USER_IDS — Telegram ID тестировщиков через запятую (админы тоже имеют доступ)
   PAID_MODELS_PUBLIC  — 0 ограничивает сильные модели тестировщиками; по умолчанию 1
@@ -14,7 +16,7 @@
   SYSTEM_PROMPT       — «характер» бота
   ADMIN_IDS           — твой Telegram ID (через запятую): /broadcast, /stats, картинки без лимита
   GEMINI_IMAGE_MODEL  — модель для создания картинок (платная: нужен включённый биллинг)
-  FREE_TEXT, FREE_IMAGES, FREE_VISION, FREE_VOICE — лимиты в день для обычных (50, 5, 5, 5)
+  FREE_IMAGES, FREE_VISION, FREE_VOICE — отдельные лимиты медиа; текст — 30/день
   PREMIUM_TEXT, PREMIUM_IMAGES, PREMIUM_VISION, PREMIUM_VOICE — лимиты премиума (300, 30, 50, 50)
   PREMIUM_STARS       — цена премиума в звёздах Telegram (30; 0 — выключить оплату звёздами)
   PREMIUM_DAYS        — срок премиума за одну оплату (30)
@@ -69,9 +71,11 @@ def env_int(name, default):
 # ---------- Настройки ----------
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
-# Владелец разрешил доступ всем: 20 запросов сильных моделей бесплатно в день.
+ENABLE_CLAUDE_API = os.getenv("ENABLE_CLAUDE_API", "0").strip().lower() in {"1", "true", "yes"}
+# Владелец разрешил доступ всем: 30 запросов сильных моделей бесплатно в день.
 # Переменные 0 позволяют немедленно отключить/ограничить платные модели.
 ENABLE_PAID_MODELS = os.getenv("ENABLE_PAID_MODELS", "1").strip().lower() in {"1", "true", "yes"}
 PAID_MODELS_PUBLIC = os.getenv("PAID_MODELS_PUBLIC", "1").strip().lower() in {"1", "true", "yes"}
@@ -84,13 +88,20 @@ def env_model(name, default):
     return value if value.startswith("gemini-") else default
 
 
-MODEL = env_model("GEMINI_MODEL", "gemini-3.5-flash-lite")  # текст
-VISION_MODEL = env_model("VISION_MODEL", MODEL)  # фото и кадры видео
-STT_MODEL = env_model("STT_MODEL", MODEL)  # голос -> текст
+# Только модели, для которых Google документирует бесплатный тариф текста/медиа.
+FREE_GEMINI_MODELS = {"gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite"}
+
+def free_gemini_model(name, default):
+    value = os.getenv(name, "").strip()
+    return value if value in FREE_GEMINI_MODELS else default
+
+MODEL = free_gemini_model("GEMINI_MODEL", "gemini-3.5-flash-lite")  # сохраняем работающую модель
+VISION_MODEL = free_gemini_model("VISION_MODEL", MODEL)
+STT_MODEL = free_gemini_model("STT_MODEL", MODEL)
 IMAGE_MODEL = env_model("GEMINI_IMAGE_MODEL", "gemini-nano-banana-2.1")  # картинки
-FREE_LIMITS = {"text": env_int("FREE_TEXT", 50), "image": env_int("FREE_IMAGES", 5),
+FREE_LIMITS = {"text": 30, "image": env_int("FREE_IMAGES", 5),
                "vision": env_int("FREE_VISION", 5), "voice": env_int("FREE_VOICE", 5),
-               "strong": 20}
+               "strong": 30}
 PREMIUM_LIMITS = {"text": env_int("PREMIUM_TEXT", 300), "image": env_int("PREMIUM_IMAGES", 30),
                   "vision": env_int("PREMIUM_VISION", 50), "voice": env_int("PREMIUM_VOICE", 50),
                   "strong": env_int("PREMIUM_STRONG", 300)}
@@ -99,7 +110,7 @@ PREMIUM_DAYS = env_int("PREMIUM_DAYS", 30)
 PROVIDER_TOKEN = os.getenv("PROVIDER_TOKEN", "").strip()  # оплата картой через провайдера из BotFather
 CARD_PRICE = env_int("CARD_PRICE", 199)  # в минимальных единицах валюты: 199 = 1,99
 CARD_CURRENCY = os.getenv("CARD_CURRENCY", "USD").strip().upper()
-CODE_MODEL = env_model("CODE_MODEL", "")  # необязательно: отдельная модель для кода
+CODE_MODEL = free_gemini_model("CODE_MODEL", "")  # устаревшая настройка; выбор модели имеет приоритет
 QUOTA_FILE = os.getenv("QUOTA_FILE", "quotas.json")
 BOT_NAME = os.getenv("BOT_NAME", "MagOne").strip()
 SYSTEM_PROMPT = os.getenv(
@@ -292,57 +303,60 @@ def looks_like_code(text):
     return bool(CODE_SHAPES.search(text) or CODE_STRONG.search(text) or len(CODE_WEAK.findall(text)) >= 2)
 
 
-# ---------- Реальные модели ответа ----------
-# Сохранённые старые режимы безопасно возвращаются к прежнему Gemini по умолчанию.
-# Каждая другая модель вызывает свой настоящий API; fallback между провайдерами отсутствует.
+# ---------- Простое меню реальных моделей ----------
+# Не выдаём GPT-OSS за ChatGPT и не называем Claude бесплатным.
+# Google и Groq бесплатны в рамках Free Tier / Free Plan соответствующего API-аккаунта.
+# OpenRouter — только конкретный ID :free, без платного fallback.
 MODES = {
-    "fast": {"title": f"⚡ Gemini · {MODEL}", "provider": "gemini", "model": MODEL,
-             "effort": "low", "paid": False},
-    "gemini_carbon": {"title": "🔷 Gemini 4 Carbon", "provider": "gemini", "model": "gemini-4-carbon",
-                      "effort": "medium", "paid": True},
-    "gemini_neon": {"title": "🔹 Gemini 4 Neon", "provider": "gemini", "model": "gemini-4-neon",
-                    "effort": "medium", "paid": True},
-    "gemini_helium": {"title": "💠 Gemini Helium", "provider": "gemini", "model": "gemini-helium",
-                      "effort": "low", "paid": True},
-    "openai_astra63": {"title": "🟢 GPT-6.3 Astra", "provider": "openai", "model": "gpt-6.3-astra",
-                       "effort": "medium", "paid": True},
-    "openai_astra62": {"title": "🟢 GPT-6.2 Astra", "provider": "openai", "model": "gpt-6.2-astra",
-                       "effort": "medium", "paid": True},
-    "openai_sol62": {"title": "🟢 GPT-6.2 Sol", "provider": "openai", "model": "gpt-6.2-sol",
-                     "effort": "low", "paid": True},
-    "claude_opus56": {"title": "🟠 Claude Opus 5.6", "provider": "anthropic", "model": "claude-opus-5-6",
-                      "effort": None, "paid": True},
-    "claude_sonnet56": {"title": "🟠 Claude Sonnet 5.6", "provider": "anthropic", "model": "claude-sonnet-5-6",
-                        "effort": None, "paid": True},
-    "claude_haiku55": {"title": "🟠 Claude Haiku 5.5", "provider": "anthropic", "model": "claude-haiku-5-5",
-                       "effort": None, "paid": True},
+    "fast": {"title": "🔷 Gemini — бесплатно", "provider": "gemini", "model": MODEL,
+             "effort": "low", "strong": False, "vision": True, "maker": "Google"},
+    "gpt": {"title": "🟢 GPT — бесплатно", "provider": "groq", "model": "openai/gpt-oss-120b",
+            "effort": "low", "strong": True, "vision": False, "maker": "OpenAI"},
+    "qwen": {"title": "🟣 Qwen — бесплатно", "provider": "groq", "model": "qwen/qwen3.8-27b",
+             "effort": None, "strong": True, "vision": False, "maker": "Alibaba"},
+    "glm": {"title": "🔵 GLM — бесплатно", "provider": "openrouter", "model": "z-ai/glm-5.3:free",
+            "effort": None, "strong": True, "vision": False, "maker": "Z.ai"},
+    "deepseek": {"title": "🐋 DeepSeek — бесплатно", "provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214:free",
+                  "effort": None, "strong": True, "vision": False, "maker": "DeepSeek"},
+    "kimi": {"title": "🌙 Kimi — бесплатно", "provider": "openrouter", "model": "moonshotai/kimi-k2.6:free",
+               "effort": None, "strong": True, "vision": False, "maker": "Moonshot AI"},
+    "llama": {"title": "🦙 Llama — бесплатно", "provider": "openrouter", "model": "meta-llama/llama-3.3-70b-instruct:free",
+                "effort": None, "strong": True, "vision": False, "maker": "Meta"},
+    "nemotron": {"title": "🟩 Nemotron — бесплатно", "provider": "openrouter", "model": "nvidia/nemotron-3.5-super-vl:free",
+                   "effort": None, "strong": True, "vision": False, "maker": "NVIDIA"},
+    "claude": {"title": "🟠 Claude — платный API", "provider": "anthropic", "model": "claude-haiku-5-5",
+               "effort": None, "strong": True, "vision": True, "maker": "Anthropic"},
 }
 DEFAULT_MODE = "fast"
-STRONG_MODES = {key for key, mode in MODES.items() if mode["paid"]}
+STRONG_MODES = {key for key, mode in MODES.items() if mode["strong"]}
 STRONG_MODEL_IDS = {MODES[k]["model"] for k in STRONG_MODES}
 CHOOSE_BUTTON = "🧠 Выбрать"
-PROVIDER_NAMES = {"gemini": "Google", "openai": "OpenAI", "anthropic": "Anthropic"}
+PROVIDER_NAMES = {"gemini": "Google", "groq": "Groq", "openrouter": "OpenRouter", "anthropic": "Anthropic"}
 
 
 def provider_key(provider):
-    return {"gemini": GEMINI_API_KEY, "openai": OPENAI_API_KEY,
-            "anthropic": ANTHROPIC_API_KEY}.get(provider, "")
+    return {"gemini": GEMINI_API_KEY, "groq": GROQ_API_KEY,
+            "openrouter": OPENROUTER_API_KEY, "anthropic": ANTHROPIC_API_KEY}.get(provider, "")
 
 
 def mode_unavailable(uid, key):
     mode = MODES.get(key)
     if not mode:
         return "Такой модели больше нет."
-    if not mode["paid"]:
-        return None
-    if not ENABLE_PAID_MODELS:
-        return "Платные модели пока не включены владельцем."
+    if key == DEFAULT_MODE:
+        return None if GEMINI_API_KEY else "API Gemini ещё не подключён."
+    if key == "claude":
+        if not ENABLE_CLAUDE_API or not ANTHROPIC_API_KEY:
+            return "У Claude нет бесплатного API-тарифа. Владелец ещё не подключил платный API."
+        if not (is_premium(uid) or is_vip(uid)):
+            return "Claude доступен только на Premium: /buy."
+    elif not ENABLE_PAID_MODELS:
+        return "Дополнительные модели временно выключены владельцем."
     if not PAID_MODELS_PUBLIC and uid not in (ADMIN_IDS | PAID_MODEL_USER_IDS):
         return "Эта модель пока доступна только тестирующим пользователям."
     if not provider_key(mode["provider"]):
-        return f"API {PROVIDER_NAMES[mode['provider']]} пока не подключён."
+        return f"Бесплатный API {PROVIDER_NAMES[mode['provider']]} ещё не подключён владельцем."
     return None
-
 
 def mode_for(uid):
     key = quota_state["models"].get(str(uid), DEFAULT_MODE)
@@ -356,25 +370,22 @@ def set_mode(uid, key):
 
 
 def provider_for_model(model):
-    if model.startswith("gemini-"):
+    if model in FREE_GEMINI_MODELS:
         return "gemini"
-    if model.startswith("gpt-"):
-        return "openai"
-    if model.startswith("claude-"):
-        return "anthropic"
-    raise AIError("Модель не настроена. Выбери другую в /model.")
+    for mode in MODES.values():
+        if mode["model"] == model:
+            return mode["provider"]
+    raise AIError("Модель не настроена или исключена из меню. Выбери модель в /model.")
 
 
 def identity_rule(mode_key, actual_model=None):
     mode = MODES[mode_key]
     actual_model = actual_model or mode["model"]
     provider = PROVIDER_NAMES[provider_for_model(actual_model)]
-    return (
-        f"Тебя зовут {BOT_NAME}, бот MagDeek. Выбранная модель: {actual_model} ({provider}).\n"
-        f"На вопросы о модели отвечай честно: «Я {BOT_NAME}, сейчас отвечаю через {actual_model} от {provider}». "
-        "Не приписывай себе другие модели или производителей."
-    )
-
+    maker = mode["maker"]
+    return (f"Тебя зовут {BOT_NAME}, бот MagDeek. Текущая модель: {actual_model}, разработчик {maker}, API {provider}.\n"
+            f"На вопросы о модели отвечай честно: «Я {BOT_NAME}, сейчас отвечаю через {actual_model} от {maker} (API {provider})». "
+            "Не выдавай GPT-OSS за ChatGPT, не приписывай себе чужие модели. Не утверждай, что Claude API бесплатен.")
 
 def system_for(chat, code=False, mode_key=DEFAULT_MODE, actual_model=None):
     parts = [SYSTEM_PROMPT, FORMAT_RULES]
@@ -494,24 +505,34 @@ def _content_for(messages, provider):
     return result
 
 
-def _ask_openai(messages, system, model, effort, max_tokens):
-    payload = {
-        "model": model, "instructions": system,
-        "input": _content_for(messages, "openai"),
-        "max_output_tokens": max_tokens + 3000, "store": False,
-        "reasoning": {"effort": effort if effort in {"low", "medium", "high"} else "low"},
-    }
-    data = _provider_post("OpenAI", "https://api.openai.com/v1/responses",
-                          {"Authorization": f"Bearer {OPENAI_API_KEY}"}, payload)
-    content = [part.get("text", "") for item in data.get("output", []) if item.get("type") == "message"
-               for part in item.get("content", []) if part.get("type") == "output_text"]
-    if not content:
-        content = [part.get("refusal", "") for item in data.get("output", []) if item.get("type") == "message"
-                   for part in item.get("content", []) if part.get("type") == "refusal"]
-    finish = "length" if (data.get("status") == "incomplete" and
-                          (data.get("incomplete_details") or {}).get("reason") == "max_output_tokens") else None
-    return "\n".join(content), finish
-
+def _ask_free_chat(messages, system, model, provider, max_tokens):
+    if provider == "groq":
+        allowed = {"openai/gpt-oss-120b", "qwen/qwen3.8-27b"}
+        if model not in allowed:
+            raise AIError("Недопустимая модель Groq.")
+        url = "https://api.groq.com/openai/v1/chat/completions"
+        payload = {"model": model, "messages": [{"role": "system", "content": system}] + messages,
+                   "max_completion_tokens": min(max_tokens + 1000, 3500)}
+        if model == "openai/gpt-oss-120b":
+            payload["reasoning_effort"] = "low"
+    elif provider == "openrouter":
+        if model not in {m["model"] for m in MODES.values() if m["provider"] == "openrouter"} or not model.endswith(":free"):
+            raise AIError("Недопустимая модель OpenRouter: разрешена только бесплатная :free версия.")
+        url = "https://openrouter.ai/api/v1/chat/completions"
+        payload = {"model": model, "messages": [{"role": "system", "content": system}] + messages,
+                   "max_tokens": min(max_tokens + 1000, 3500),
+                   "provider": {"max_price": {"prompt": 0, "completion": 0, "request": 0}}}
+    else:
+        raise AIError("Неизвестный бесплатный провайдер.")
+    if any(not isinstance(msg.get("content"), str) for msg in messages):
+        raise AIError("Эта модель работает с текстом. Выбери Gemini для фото или видео: /model.")
+    name = PROVIDER_NAMES[provider]
+    data = _provider_post(name, url, {"Authorization": f"Bearer {provider_key(provider)}"}, payload)
+    try:
+        choice = data["choices"][0]
+        return choice["message"].get("content") or "", choice.get("finish_reason")
+    except (ValueError, KeyError, IndexError, AttributeError):
+        raise AIError(f"{name} вернул непонятный ответ. Попробуй ещё раз.") from None
 
 def _ask_anthropic(messages, system, model, max_tokens):
     payload = {"model": model, "system": system,
@@ -558,9 +579,11 @@ def ask_ai_full(messages, system=None, model=None, extra=None, max_tokens=3000):
     if not provider_key(provider):
         raise AIError(f"API {PROVIDER_NAMES[provider]} пока не подключён. Выбери другую модель.")
     effort = (extra or {}).get("reasoning_effort")
-    if provider == "openai":
-        text, finish = _ask_openai(messages, system, model, effort, max_tokens)
+    if provider in {"groq", "openrouter"}:
+        text, finish = _ask_free_chat(messages, system, model, provider, max_tokens)
     elif provider == "anthropic":
+        if not ENABLE_CLAUDE_API:
+            raise AIError("Платный API Claude не включён.")
         text, finish = _ask_anthropic(messages, system, model, max_tokens)
     else:
         text, finish = _ask_gemini(messages, system, model, effort, max_tokens)
@@ -692,8 +715,11 @@ def reply_with_ai(message, user_content, history_text, model=None, extra=None, k
             bot.reply_to(message, unavailable + " Выбери доступную модель: /model.")
             return
         mode = MODES[mode_key]
-        # Keep existing media/code override only for the legacy default, never for explicit models.
-        model = (model or (CODE_MODEL if code and CODE_MODEL else mode["model"])) if mode_key == DEFAULT_MODE else mode["model"]
+        # Не переключать выбранную модель на другую без указания пользователя.
+        model = mode["model"]
+        if kind == "vision" and not mode["vision"]:
+            bot.reply_to(message, "Эта модель принимает текст. Для фото или видео выбери Gemini через /model.")
+            return
         if quota_block(message, kind):
             return
         strong = mode_key in STRONG_MODES or model in STRONG_MODEL_IDS
@@ -922,12 +948,13 @@ def quota_block(message, kind):
     if used_today(uid, kind) < limit:
         return False
     tier = "премиум" if is_premium(uid) else "бесплатный"
-    if kind == "strong" and not is_premium(uid):
+    if kind in {"strong", "text"} and not is_premium(uid):
         kb = InlineKeyboardMarkup()
         kb.add(InlineKeyboardButton(f"⭐ Премиум — {PREMIUM_STARS} звёзд", callback_data="buy:stars"))
-        bot.reply_to(message, f"Ты использовал все {limit} бесплатных запросов к сильным моделям за сегодня. "
+        label = "запросов к сильным моделям" if kind == "strong" else "текстовых сообщений"
+        bot.reply_to(message, f"Ты использовал все {limit} бесплатных {label} за сегодня. "
                      "Оформи премиум для большего лимита или дождись 00:00 UTC (06:00 в Кыргызстане). "
-                     "Обычная модель остаётся доступной по своему лимиту: /model.", reply_markup=kb)
+                     "Смена модели не сбрасывает общий счётчик.", reply_markup=kb)
     else:
         bot.reply_to(message, f"На сегодня лимит ({tier}): {LIMIT_LABELS[kind]} — {limit} в день. "
                      "Завтра он обновится. Больше можно через /buy.")
@@ -1144,11 +1171,12 @@ def cmd_model(message):
         return
     uid = message.from_user.id
     allowance = ("Безлимит VIP" if is_vip(uid) else
-                 f"Сильные модели: {used_today(uid, 'strong')}/{limits_for(uid)['strong']} за сегодня.")
-    bot.reply_to(message, "Выбери модель ответа.\n" + allowance +
-                 "\nБесплатно — 20 запросов к сильным моделям в сутки (общий лимит). "
-                 "Дальше — премиум /buy. 🔒 — API пока не подключён или доступ ограничен. "
-                 "Голосовые сначала распознаются Gemini, генерация картинок также через Gemini.",
+                 f"Сообщения: {used_today(uid, 'text')}/{limits_for(uid)['text']} за сегодня.")
+    bot.reply_to(message, "Выбери ИИ-модель.\n" + allowance +
+                 "\nБесплатные API: Gemini, GPT-OSS от OpenAI, Qwen, DeepSeek, Kimi, Llama, GLM и Nemotron. "
+                 "Работают в пределах бесплатных тарифов провайдеров. Claude — отдельный платный API, не бесплатная модель. "
+                 "🔒 — ключ пока не подключён или доступ ограничен. В MagOne 30 сообщений в сутки бесплатно (общий счётчик при смене модели); "
+                 "больше — /buy. Фото и видео: Gemini; голосовые распознаются Gemini. Генерация картинок — отдельно.",
                  reply_markup=modes_menu(uid))
 
 
@@ -1172,7 +1200,7 @@ def on_mode_button(call):
         return
     changed = key != mode_for(call.from_user.id)
     set_mode(call.from_user.id, key)
-    bot.answer_callback_query(call.id, f"Выбрано: {MODES[key]['title']}")
+    bot.answer_callback_query(call.id, f"Выбрано: {MODES[key]['title']} | {MODES[key]['model']}")
     if changed:  # иначе Telegram вернёт ошибку «message is not modified»
         try:
             bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id,
@@ -1276,7 +1304,8 @@ def terms_text():
     return (f"MagOne Premium: {PREMIUM_STARS} ⭐ за {PREMIUM_DAYS} дней, разовая оплата без автопродления. "
             f"Сильные модели: {FREE_LIMITS['strong']} запросов/сутки бесплатно, "
             f"{PREMIUM_LIMITS['strong']} на премиуме. Один общий лимит на все сильные модели. "
-            "Лимиты обновляются в 00:00 UTC; доступность моделей зависит от подключённых API и их ограничений. "
+            "Лимиты MagOne обновляются в 00:00 UTC; бесплатные тарифы API имеют отдельные общие лимиты. "
+            "Премиум увеличивает лимиты бота, но не гарантирует доступ у провайдера. "
             f"По вопросам доступа, платежей и возвратов: {PAYMENT_SUPPORT} или /paysupport.")
 
 
