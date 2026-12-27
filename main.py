@@ -128,7 +128,7 @@ CARD_CURRENCY = os.getenv("CARD_CURRENCY", "USD").strip().upper()
 CODE_MODEL = free_gemini_model("CODE_MODEL", "")  # устаревшая настройка; выбор модели имеет приоритет
 QUOTA_FILE = os.getenv("QUOTA_FILE", "quotas.json")
 IMAGE_BUDGET_FILE = os.getenv("IMAGE_BUDGET_FILE", QUOTA_FILE + ".images.sqlite3")
-STUDIO_URL = "https://neuroforge-studio.rifenote16.chatgpt.site"
+STUDIO_URL = "https://neuroforge-studio.pages.dev"
 BOT_NAME = os.getenv("BOT_NAME", "MagOne").strip()
 SYSTEM_PROMPT = os.getenv(
     "SYSTEM_PROMPT",
@@ -1979,8 +1979,8 @@ def setup_menu():
         ("payments", "последние оплаты"),
     ]
     try:
-        bot.set_my_description("MagOne — ИИ-помощник в Telegram. Диалог с ИИ, фото и голосовые сообщения.\n\n"
-                               "Заказать Telegram-бота или Mini App: " + STUDIO_URL)
+        bot.set_my_description("Привет! Я MagOne 👋\nПомогаю с учёбой, работой, идеями, текстом, фото и голосовыми сообщениями.\n\n"
+                               "Нужен собственный Telegram-бот с ИИ или Mini App?\nNeuroForge Studio: " + STUDIO_URL + "\n\nПоддержка и связь: @torfinos")
         bot.set_my_short_description("MagOne | Заказать бота или Mini App: " + STUDIO_URL)
     except Exception:
         log.warning("Не удалось обновить описание Telegram-бота")
