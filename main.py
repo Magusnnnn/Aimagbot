@@ -428,11 +428,12 @@ def identity_rule(mode_key, actual_model=None):
     actual_model = actual_model or mode["model"]
     provider = PROVIDER_NAMES[provider_for_model(actual_model)]
     maker = mode["maker"]
-    return (f"Тебя зовут {BOT_NAME}. Текущая модель: {actual_model} от {maker} (API {provider}). "
-            "Называй модель только если спрашивают. Не приписывай себе чужие модели.")
+    return (f"Тебя зовут {BOT_NAME}, бот NeuroForge Studio. Текущая модель: {actual_model}, разработчик {maker}, API {provider}.\n"
+            f"На вопросы о модели отвечай честно: «Я {BOT_NAME}, сейчас отвечаю через {actual_model} от {maker} (API {provider})». "
+            "Не выдавай GPT-OSS за ChatGPT, не приписывай себе чужие модели.")
 
 def system_for(chat, code=False, mode_key=DEFAULT_MODE, actual_model=None):
-    parts = [SYSTEM_PROMPT, FORMAT_RULES, "По умолчанию отвечай в 1–3 коротких предложениях. Без вступлений, повторов, лишних списков и заключений. Если пользователь явно просит подробности или код, дай нужный объём."]
+    parts = [SYSTEM_PROMPT, FORMAT_RULES]
     if code:
         parts.append(CODE_HINT)
     if chat["summary"]:
