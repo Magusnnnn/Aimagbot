@@ -122,6 +122,9 @@ PREMIUM_LIMITS = {"text": env_int("PREMIUM_TEXT", 300), "image": env_int("PREMIU
                   "strong": env_int("PREMIUM_STRONG", 300)}
 PREMIUM_STARS = env_int("PREMIUM_STARS", 30)
 PREMIUM_DAYS = env_int("PREMIUM_DAYS", 30)
+FREE_PROMPT_SLOTS, PREMIUM_PROMPT_SLOTS = 3, 20
+PROMPT_BUTTON = "📚 Шаблоны"
+PREMIUM_BUTTON = "⭐ Premium"
 PROVIDER_TOKEN = os.getenv("PROVIDER_TOKEN", "").strip()  # оплата картой через провайдера из BotFather
 CARD_PRICE = env_int("CARD_PRICE", 199)  # в минимальных единицах валюты: 199 = 1,99
 CARD_CURRENCY = os.getenv("CARD_CURRENCY", "USD").strip().upper()
@@ -914,6 +917,15 @@ def today_key():
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
+def load_saved_prompts(raw):
+    if not isinstance(raw, dict):
+        return {}
+    return {str(uid): {name: value for name, value in list(items.items())[:PREMIUM_PROMPT_SLOTS]
+                       if isinstance(name, str) and 0 < len(name) <= 32 and isinstance(value, str)
+                       and 0 < len(value) <= 1200}
+            for uid, items in raw.items() if isinstance(items, dict)}
+
+
 def load_quotas():
     try:
         with open(QUOTA_FILE, encoding="utf-8") as f:
@@ -927,9 +939,10 @@ def load_quotas():
             "payment_ids": list(dict.fromkeys([str(x) for x in data.get("payment_ids", []) if x] +
                 [str(p["charge_id"]) for p in data.get("payments", []) if isinstance(p, dict) and p.get("charge_id")])),
             "models": {str(k): str(v) for k, v in data.get("models", {}).items()},
+            "prompts": load_saved_prompts(data.get("prompts", {})),
         }
     except (OSError, ValueError, TypeError, AttributeError):
-        return {"premium": {}, "usage": {}, "vip": [], "payments": [], "payment_ids": [], "models": {}}
+        return {"premium": {}, "usage": {}, "vip": [], "payments": [], "payment_ids": [], "models": {}, "prompts": {}}
 
 
 quota_state = load_quotas()
@@ -1322,7 +1335,9 @@ def main_keyboard(chat_id):
         return None
     kb = ReplyKeyboardMarkup(resize_keyboard=True)
     kb.is_persistent = True
-    kb.add(KeyboardButton(CHOOSE_BUTTON))
+    kb.add(KeyboardButton(CHOOSE_BUTTON), KeyboardButton(PROMPT_BUTTON))
+    if stars_enabled():
+        kb.add(KeyboardButton(PREMIUM_BUTTON))
     return kb
 
 
@@ -1549,7 +1564,8 @@ def cmd_start(message):
         "/status — мои лимиты и тариф\n"
         "/demo — примеры Telegram-ботов: запись и магазин\n"
         "/site — NeuroForge Studio, заказать бота\n"
-        f"/buy — премиум на {PREMIUM_DAYS} дней\n"
+        f"/buy — MagOne Premium: больше возможностей на {PREMIUM_DAYS} дней\n"
+        "/prompts — готовые и личные шаблоны запросов\n"
         "/clear — стереть память нашего диалога\n\n"
         f"🌐 {STUDIO_URL}\n\n"
         "Совет: в запросе к ИИ укажи задачу, контекст и желаемый результат. "
@@ -1631,14 +1647,22 @@ def stars_enabled():
 
 
 def terms_text():
-    return (f"MagOne Premium: {PREMIUM_STARS} ⭐ за {PREMIUM_DAYS} дней, разовая оплата без автопродления. "
-            f"Текст: {FREE_LIMITS['text']} сообщений/сутки бесплатно, "
-            f"{PREMIUM_LIMITS['text']} на премиуме. Один общий текстовый лимит для всех моделей. "
-            f"Дополнительный предел сильных моделей: {FREE_LIMITS['strong']}/{PREMIUM_LIMITS['strong']} в сутки. "
-            "Лимиты MagOne обновляются в 00:00 UTC; бесплатные тарифы API имеют отдельные общие лимиты. "
-            "Премиум увеличивает лимиты бота, но не гарантирует доступ у провайдера. "
-            "На создание картинок действует отдельный общий бесплатный лимит, включая VIP. "
-            f"По вопросам доступа, платежей и возвратов: {PAYMENT_SUPPORT} или /paysupport.")
+    return (
+        "⭐ MagOne Premium\n"
+        f"{PREMIUM_STARS} звёзд • {PREMIUM_DAYS} дней • без автопродления\n\n"
+        "Для тех, кто пользуется ИИ каждый день и хочет поддержать развитие MagOne.\n\n"
+        "Бесплатно → Premium (личные лимиты бота)\n"
+        f"💬 Сообщения: {FREE_LIMITS['text']} → {PREMIUM_LIMITS['text']} в сутки\n"
+        f"🎨 Картинки: {FREE_LIMITS['image']} → {PREMIUM_LIMITS['image']} в сутки\n"
+        f"📷 Фото и видео: {FREE_LIMITS['vision']} → {PREMIUM_LIMITS['vision']} в сутки\n"
+        f"🎙 Голосовые: {FREE_LIMITS['voice']} → {PREMIUM_LIMITS['voice']} в сутки\n"
+        f"📚 Личные шаблоны: {FREE_PROMPT_SLOTS} → {PREMIUM_PROMPT_SLOTS}\n\n"
+        f"Текстовый счётчик общий для всех моделей; предел сильных: {FREE_LIMITS['strong']}/{PREMIUM_LIMITS['strong']}. "
+        "API провайдеров имеют общие лимиты и могут временно быть недоступны; Premium их не снимает. "
+        "Картинки также ограничены общим бесплатным бюджетом. Claude не включён, если отдельно не подключён. "
+        "Лимиты обновляются в 00:00 UTC (06:00 в Кыргызстане).\n\n"
+        f"Помощь с оплатой и возвратами: {PAYMENT_SUPPORT} или /paysupport."
+    )
 
 
 def premium_offer(chat_id):
@@ -1646,7 +1670,7 @@ def premium_offer(chat_id):
         bot.send_message(chat_id, "Оплата пока не подключена. Загляни позже.")
         return
     kb = InlineKeyboardMarkup()
-    kb.add(InlineKeyboardButton(f"Согласен, купить за {PREMIUM_STARS} ⭐", callback_data="buy:accept_stars"))
+    kb.add(InlineKeyboardButton(f"Поддержать и подключить за {PREMIUM_STARS} ⭐", callback_data="buy:accept_stars"))
     bot.send_message(chat_id, terms_text(), reply_markup=kb)
 
 
@@ -1675,6 +1699,7 @@ def cmd_paysupport(message):
                      "Возвраты проверяет владелец бота, не поддержка Telegram.")
 
 
+@bot.message_handler(func=lambda m: m.text == PREMIUM_BUTTON)
 @bot.message_handler(commands=["buy", "premium"])
 def cmd_buy(message):
     if not guard(message):
@@ -1773,10 +1798,117 @@ def cmd_status(message):
     if is_premium(uid):
         lines.insert(0, f"Тариф: премиум до {premium_until_text(uid)}")
     else:
-        lines.insert(0, "Тариф: бесплатный. Премиум — /buy")
+        lines.insert(0, "Тариф: бесплатный")
+        lines.insert(1, f"💬 Осталось сегодня: {max(0, lim['text'] - used_today(uid, 'text'))} сообщений")
+        if stars_enabled():
+            lines.append(f"⭐ Premium: {PREMIUM_STARS} звёзд за {PREMIUM_DAYS} дней — /buy.")
     lines.append("Текстовый лимит общий для всех моделей; лимиты API провайдеров действуют отдельно.")
     lines.append(image_status())
     bot.reply_to(message, "\n".join(lines))
+
+
+# ---------- Личные шаблоны: только пользователь, без запросов к API ----------
+PROMPT_EXAMPLES = (
+    ("Учёба", "Объясни [тему] простыми словами, приведи 3 примера и задай 3 вопроса для проверки."),
+    ("Работа", "Составь план решения [задача]. Укажи приоритеты, сроки и возможные сложности."),
+    ("Тексты", "Перепиши [текст] живым языком, сохрани его смысл и предложи два варианта."),
+    ("Код", "Проверь [код], объясни причину ошибок и предложи минимальное проверяемое исправление."),
+)
+
+def prompt_slots(uid):
+    return PREMIUM_PROMPT_SLOTS if is_vip(uid) or is_premium(uid) else FREE_PROMPT_SLOTS
+
+
+def private_prompt_chat(message):
+    if not guard(message):
+        return False
+    if getattr(message.chat, "type", None) != "private" or message.chat.id != message.from_user.id:
+        bot.reply_to(message, "Личные шаблоны доступны только в личном чате с MagOne.")
+        return False
+    return True
+
+
+@bot.message_handler(func=lambda m: m.text == PROMPT_BUTTON)
+@bot.message_handler(commands=["prompts"])
+def cmd_prompts(message):
+    if not private_prompt_chat(message):
+        return
+    uid = message.from_user.id
+    with quota_lock:
+        items = list(quota_state.setdefault("prompts", {}).get(str(uid), {}).items())
+    lines = ["📚 Библиотека запросов", "Готовые шаблоны: скопируй, подставь свои данные и отправь ИИ.",
+             *[f"• {title}: {prompt}" for title, prompt in PROMPT_EXAMPLES],
+             f"\nТвои шаблоны: {len(items)}/{prompt_slots(uid)}. Сохраняй часто используемые запросы."]
+    for name, _ in items:
+        lines.append(f"• {name} — /prompt {name}")
+    lines += ["\nСохранить: /saveprompt название | текст",
+              "Открыть: /prompt название",
+              "Удалить: /delprompt название",
+              "Шаблоны остаются доступны после окончания Premium. Не сохраняй пароли и ключи."]
+    if not (is_vip(uid) or is_premium(uid)) and stars_enabled():
+        lines.append(f"⭐ С Premium можно сохранить до {PREMIUM_PROMPT_SLOTS} личных шаблонов — /buy.")
+    bot.reply_to(message, "\n".join(lines))
+
+
+def prompt_arg(message):
+    parts = message.text.split(maxsplit=1)
+    return parts[1].strip() if len(parts) == 2 else ""
+
+
+@bot.message_handler(commands=["saveprompt"])
+def cmd_saveprompt(message):
+    if not private_prompt_chat(message):
+        return
+    name, sep, value = prompt_arg(message).partition("|")
+    name, value = name.strip(), value.strip()
+    if not sep or not (1 <= len(name) <= 32 and 1 <= len(value) <= 1200) or "\n" in name or "\r" in name:
+        bot.reply_to(message, "Формат: /saveprompt название | текст (название до 32, текст до 1200 символов).")
+        return
+    uid = message.from_user.id
+    with quota_lock:
+        items = quota_state.setdefault("prompts", {}).setdefault(str(uid), {})
+        if name in items:
+            result = "Такое название уже есть. Выбери другое или сначала удали старый шаблон."
+        elif len(items) >= prompt_slots(uid):
+            result = "Библиотека заполнена. Удали ненужный шаблон через /delprompt."
+            if not (is_vip(uid) or is_premium(uid)) and stars_enabled():
+                result += f" Или увеличь её до {PREMIUM_PROMPT_SLOTS} шаблонов с Premium: /buy."
+        else:
+            items[name] = value
+            if save_quotas_locked():
+                result = f"✅ Шаблон «{name}» сохранён. Открыть: /prompt {name}"
+            else:
+                items.pop(name, None)
+                result = "Не удалось сохранить шаблон. Попробуй позже."
+    bot.reply_to(message, result)
+
+
+@bot.message_handler(commands=["prompt"])
+def cmd_prompt(message):
+    if not private_prompt_chat(message):
+        return
+    with quota_lock:
+        value = quota_state.setdefault("prompts", {}).get(str(message.from_user.id), {}).get(prompt_arg(message))
+    bot.reply_to(message, value if value is not None else "Шаблон не найден. Список: /prompts.")
+
+
+@bot.message_handler(commands=["delprompt"])
+def cmd_delprompt(message):
+    if not private_prompt_chat(message):
+        return
+    name = prompt_arg(message)
+    with quota_lock:
+        items = quota_state.setdefault("prompts", {}).get(str(message.from_user.id), {})
+        if name not in items:
+            result = "Шаблон не найден. Список: /prompts."
+        else:
+            value = items.pop(name)
+            if save_quotas_locked():
+                result = "Шаблон удалён."
+            else:
+                items[name] = value
+                result = "Не удалось удалить шаблон. Попробуй позже."
+    bot.reply_to(message, result)
 
 
 # ---------- Безлимит для своих (только админ) ----------
@@ -1964,7 +2096,11 @@ def setup_menu():
         ("img", "картинки: /img описание"),
         ("demo", "демо: запись и магазин"),
         ("site", "сайт NeuroForge Studio"),
-        ("buy", f"премиум на {PREMIUM_DAYS} дней"),
+        ("buy", f"Premium на {PREMIUM_DAYS} дней"),
+        ("prompts", "библиотека запросов"),
+        ("saveprompt", "сохранить личный шаблон"),
+        ("prompt", "открыть личный шаблон"),
+        ("delprompt", "удалить личный шаблон"),
         ("terms", "условия премиума"),
         ("paysupport", "поддержка по оплате"),
         ("clear", "стереть память диалога"),
