@@ -22,7 +22,7 @@
   IMAGE_DAILY_BUDGET  — общий предел попыток в сутки для всех, 0–60 (по умолчанию 60)
   IMAGE_BUDGET_FILE   — SQLite-файл для защиты дневного бюджета; хранить на постоянном диске
   GEMINI_IMAGE_MODEL  — устаревшая настройка; платная генерация отключена
-  FREE_IMAGES, FREE_VISION, FREE_VOICE — отдельные лимиты медиа; текст — 30/день
+  FREE_IMAGES, FREE_VISION, FREE_VOICE — отдельные лимиты медиа; текст — 25/день
   PREMIUM_TEXT, PREMIUM_IMAGES, PREMIUM_VISION, PREMIUM_VOICE — лимиты премиума (300, 30, 50, 50)
   PREMIUM_STARS       — цена премиума в звёздах Telegram (30; 0 — выключить оплату звёздами)
   PREMIUM_DAYS        — срок премиума за одну оплату (30)
@@ -82,7 +82,7 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
 ENABLE_CLAUDE_API = os.getenv("ENABLE_CLAUDE_API", "0").strip().lower() in {"1", "true", "yes"}
-# Владелец разрешил доступ всем: 30 запросов сильных моделей бесплатно в день.
+# Владелец разрешил доступ всем: 25 запросов сильных моделей бесплатно в день.
 # Переменные 0 позволяют немедленно отключить/ограничить платные модели.
 ENABLE_PAID_MODELS = os.getenv("ENABLE_PAID_MODELS", "1").strip().lower() in {"1", "true", "yes"}
 PAID_MODELS_PUBLIC = os.getenv("PAID_MODELS_PUBLIC", "1").strip().lower() in {"1", "true", "yes"}
@@ -114,9 +114,9 @@ IMAGE_DAILY_BUDGET = max(0, min(60, env_int("IMAGE_DAILY_BUDGET", 60)))
 IMAGE_STEPS = 4
 MAX_IMAGE_PROMPT_CHARS = 800
 MAX_GENERATED_IMAGE_BYTES = 8 * 1024 * 1024
-FREE_LIMITS = {"text": 30, "image": env_int("FREE_IMAGES", 5),
+FREE_LIMITS = {"text": 25, "image": env_int("FREE_IMAGES", 5),
                "vision": env_int("FREE_VISION", 5), "voice": env_int("FREE_VOICE", 5),
-               "strong": 30}
+               "strong": 25}
 PREMIUM_LIMITS = {"text": env_int("PREMIUM_TEXT", 300), "image": env_int("PREMIUM_IMAGES", 30),
                   "vision": env_int("PREMIUM_VISION", 50), "voice": env_int("PREMIUM_VOICE", 50),
                   "strong": env_int("PREMIUM_STRONG", 300)}
@@ -1346,7 +1346,7 @@ def cmd_model(message):
     bot.reply_to(message, "Выбери ИИ-модель.\n" + allowance +
                  "\nБесплатные API: Gemini, GPT-OSS от OpenAI, Qwen, DeepSeek, Kimi, Llama, GLM и Nemotron. "
                  "Работают в пределах бесплатных тарифов провайдеров. Claude — отдельный платный API, не бесплатная модель. "
-                 "🔒 — ключ пока не подключён или доступ ограничен. В MagOne 30 сообщений в сутки бесплатно (общий счётчик при смене модели); "
+                 "🔒 — ключ пока не подключён или доступ ограничен. В MagOne 25 сообщений в сутки бесплатно (общий счётчик при смене модели); "
                  "больше — /buy. Фото и видео: Gemini; голосовые распознаются Gemini. Генерация картинок — отдельно. "
                  "Выбранному API отправляются сообщения и контекст диалога; /clear очищает память бота. "
                  "Не отправляй пароли, ключи и личные данные. У провайдеров есть собственные общие ограничения.",
