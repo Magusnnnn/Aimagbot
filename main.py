@@ -8,8 +8,6 @@
 Необязательные дополнительные API:
   GROQ_API_KEY        — ключ https://console.groq.com/keys, тариф Free Plan: GPT-OSS и Qwen
   OPENROUTER_API_KEY  — ключ https://openrouter.ai/settings/keys, только бесплатные :free модели
-  ANTHROPIC_API_KEY   — необязательный платный ключ Claude API (не является бесплатным)
-  ENABLE_CLAUDE_API   — 1 только при явном решении владельца оплачивать Claude; по умолчанию 0
   ENABLE_PAID_MODELS  — 0 для аварийного отключения сильных моделей; по умолчанию 1
   PAID_MODEL_USER_IDS — Telegram ID тестировщиков через запятую (админы тоже имеют доступ)
   PAID_MODELS_PUBLIC  — 0 ограничивает сильные модели тестировщиками; по умолчанию 1
@@ -18,7 +16,7 @@
   ADMIN_IDS           — твой Telegram ID (через запятую): /broadcast, /stats, VIP
   CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN — собственный аккаунт и токен Workers AI
   CF_ACCOUNT_ID, CF_API_TOKEN — альтернативные имена этих же переменных
-  IMAGE_FREE_PLAN_CONFIRMED — 1 ТОЛЬКО после проверки Workers Free и Gemini API Free Tier
+  IMAGE_FREE_PLAN_CONFIRMED — 1 ТОЛЬКО после проверки Workers Free и Gemini API Free Tier; также разрешает GLM/Llama на Workers Free
   IMAGE_DAILY_BUDGET  — общий предел попыток в сутки для всех, 0–60 (по умолчанию 60)
   IMAGE_BUDGET_FILE   — SQLite-файл для защиты дневного бюджета; хранить на постоянном диске
   GEMINI_IMAGE_MODEL  — устаревшая настройка; платная генерация отключена
@@ -80,8 +78,6 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
-ENABLE_CLAUDE_API = os.getenv("ENABLE_CLAUDE_API", "0").strip().lower() in {"1", "true", "yes"}
 # Владелец разрешил доступ всем: 25 запросов сильных моделей бесплатно в день.
 # Переменные 0 позволяют немедленно отключить/ограничить платные модели.
 ENABLE_PAID_MODELS = os.getenv("ENABLE_PAID_MODELS", "1").strip().lower() in {"1", "true", "yes"}
@@ -324,7 +320,7 @@ def looks_like_code(text):
 
 
 # ---------- Простое меню реальных моделей ----------
-# Не выдаём GPT-OSS за ChatGPT и не называем Claude бесплатным.
+# Названия соответствуют реальным моделям.
 # Google и Groq бесплатны в рамках Free Tier / Free Plan соответствующего API-аккаунта.
 # OpenRouter — только конкретный ID :free, без платного fallback.
 MODES = {
@@ -334,49 +330,78 @@ MODES = {
             "effort": "low", "strong": True, "vision": False, "maker": "OpenAI"},
     "qwen": {"title": "🟣 Qwen", "provider": "groq", "model": "qwen/qwen3.8-27b",
              "effort": None, "strong": True, "vision": False, "maker": "Alibaba"},
-    "glm": {"title": "🔵 GLM", "provider": "openrouter", "model": "z-ai/glm-5.3:free",
+    "glm": {"title": "🔵 GLM", "provider": "cloudflare", "model": "@cf/zai-org/glm-4.7-flash",
             "effort": None, "strong": True, "vision": False, "maker": "Z.ai"},
     "deepseek": {"title": "🐋 DeepSeek", "provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214:free",
                   "effort": None, "strong": True, "vision": False, "maker": "DeepSeek"},
     "kimi": {"title": "🌙 Kimi", "provider": "openrouter", "model": "moonshotai/kimi-k2.6:free",
                "effort": None, "strong": True, "vision": False, "maker": "Moonshot AI"},
-    "llama": {"title": "🦙 Llama", "provider": "openrouter", "model": "meta-llama/llama-3.3-70b-instruct:free",
+    "llama": {"title": "🦙 Llama", "provider": "cloudflare", "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
                 "effort": None, "strong": True, "vision": False, "maker": "Meta"},
     "nemotron": {"title": "🟩 Nemotron", "provider": "openrouter", "model": "nvidia/nemotron-3.5-super-vl:free",
                    "effort": None, "strong": True, "vision": False, "maker": "NVIDIA"},
-    "claude": {"title": "🟠 Claude", "provider": "anthropic", "model": "claude-haiku-5-5",
-               "effort": None, "strong": True, "vision": True, "maker": "Anthropic"},
 }
 DEFAULT_MODE = "fast"
 STRONG_MODES = {key for key, mode in MODES.items() if mode["strong"]}
 STRONG_MODEL_IDS = {MODES[k]["model"] for k in STRONG_MODES}
 CHOOSE_BUTTON = "🧠 Выбрать"
-PROVIDER_NAMES = {"gemini": "Google", "groq": "Groq", "openrouter": "OpenRouter", "anthropic": "Anthropic"}
+PROVIDER_NAMES = {"gemini": "Google", "groq": "Groq", "openrouter": "OpenRouter", "cloudflare": "Cloudflare"}
+
+
+# Cloudflare Workers Free was explicitly confirmed for the existing image token.
+# No text inference is permitted if that confirmation or credential is absent.
+def cloudflare_ready():
+    return bool(IMAGE_FREE_PLAN_CONFIRMED and re.fullmatch(r"[0-9a-fA-F]{32}", CF_ACCOUNT_ID) and CF_API_TOKEN)
 
 
 def provider_key(provider):
     return {"gemini": GEMINI_API_KEY, "groq": GROQ_API_KEY,
-            "openrouter": OPENROUTER_API_KEY, "anthropic": ANTHROPIC_API_KEY}.get(provider, "")
+            "openrouter": OPENROUTER_API_KEY,
+            "cloudflare": CF_API_TOKEN if cloudflare_ready() else ""}.get(provider, "")
+
+
+# Only exact free endpoints in the live public catalog. Stale models are not
+# offered and no paid or unrelated model is substituted. Cache to avoid API spam.
+_router_catalog = {"until": 0.0, "ids": set()}
+_router_catalog_lock = threading.Lock()
+
+
+def openrouter_free_ids():
+    now = time.monotonic()
+    with _router_catalog_lock:
+        if now < _router_catalog["until"]:
+            return _router_catalog["ids"]
+        try:
+            response = requests.get("https://openrouter.ai/api/v1/models", timeout=5)
+            response.raise_for_status()
+            ids = {
+                item["id"] for item in response.json()["data"]
+                if item["id"].endswith(":free")
+                and all(float(item["pricing"].get(k, 1)) == 0 for k in ("prompt", "completion"))
+                and "text" in item.get("architecture", {}).get("output_modalities", [])
+            }
+            _router_catalog.update(ids=ids, until=now + 600)
+        except (requests.RequestException, TypeError, ValueError, KeyError, AttributeError):
+            # A catalog outage must not enable removed or paid models.
+            _router_catalog.update(ids=set(), until=now + 60)
+            log.warning("OpenRouter: catalog unavailable")
+        return _router_catalog["ids"]
 
 
 def mode_unavailable(uid, key):
     mode = MODES.get(key)
     if not mode:
-        return "Такой модели больше нет."
-    if key == DEFAULT_MODE:
-        return None if GEMINI_API_KEY else "API Gemini ещё не подключён."
-    if key == "claude":
-        if not ENABLE_CLAUDE_API or not ANTHROPIC_API_KEY:
-            return "У Claude нет бесплатного API-тарифа. Владелец ещё не подключил платный API."
-        if not (is_premium(uid) or is_vip(uid)):
-            return "Claude доступен только на Premium: /buy."
-    elif not ENABLE_PAID_MODELS:
-        return "Дополнительные модели временно выключены владельцем."
-    if not PAID_MODELS_PUBLIC and uid not in (ADMIN_IDS | PAID_MODEL_USER_IDS):
-        return "Эта модель пока доступна только тестирующим пользователям."
+        return "Модель недоступна."
+    if key != DEFAULT_MODE and not ENABLE_PAID_MODELS:
+        return "Модель временно отключена."
+    if key != DEFAULT_MODE and not PAID_MODELS_PUBLIC and uid not in (ADMIN_IDS | PAID_MODEL_USER_IDS):
+        return "Модель пока недоступна."
     if not provider_key(mode["provider"]):
-        return f"Бесплатный API {PROVIDER_NAMES[mode['provider']]} ещё не подключён владельцем."
+        return "Модель пока не подключена."
+    if mode["provider"] == "openrouter" and mode["model"] not in openrouter_free_ids():
+        return "Бесплатная модель временно недоступна."
     return None
+
 
 def mode_for(uid):
     key = quota_state["models"].get(str(uid), DEFAULT_MODE)
@@ -403,12 +428,11 @@ def identity_rule(mode_key, actual_model=None):
     actual_model = actual_model or mode["model"]
     provider = PROVIDER_NAMES[provider_for_model(actual_model)]
     maker = mode["maker"]
-    return (f"Тебя зовут {BOT_NAME}, бот NeuroForge Studio. Текущая модель: {actual_model}, разработчик {maker}, API {provider}.\n"
-            f"На вопросы о модели отвечай честно: «Я {BOT_NAME}, сейчас отвечаю через {actual_model} от {maker} (API {provider})». "
-            "Не выдавай GPT-OSS за ChatGPT, не приписывай себе чужие модели. Не утверждай, что Claude API бесплатен.")
+    return (f"Тебя зовут {BOT_NAME}. Текущая модель: {actual_model} от {maker} (API {provider}). "
+            "Называй модель только если спрашивают. Не приписывай себе чужие модели.")
 
 def system_for(chat, code=False, mode_key=DEFAULT_MODE, actual_model=None):
-    parts = [SYSTEM_PROMPT, FORMAT_RULES]
+    parts = [SYSTEM_PROMPT, FORMAT_RULES, "По умолчанию отвечай в 1–3 коротких предложениях. Без вступлений, повторов, лишних списков и заключений. Если пользователь явно просит подробности или код, дай нужный объём."]
     if code:
         parts.append(CODE_HINT)
     if chat["summary"]:
@@ -447,7 +471,7 @@ def update_summary(chat, model=None, effort=None):
             chat["messages"] = trim(recent, KEEP_MESSAGES)
 
 
-# ---------- ИИ (Gemini / OpenAI / Anthropic) ----------
+# ---------- ИИ ----------
 class AIError(Exception):
     """Ошибка, текст которой можно показать пользователю."""
 
@@ -479,9 +503,14 @@ def _provider_post(provider, url, headers, payload, timeout=120):
         log.warning("%s: network error", provider)
         raise AIError(f"Не удалось связаться с {provider}. Попробуй позже.") from None
     if r.status_code == 429:
-        raise AIError(f"Лимит {provider} исчерпан. Попробуй позже или явно выбери другую модель.")
-    if r.status_code in (401, 403, 404):
-        raise AIError(f"Нет доступа к выбранной модели {provider}. Проверь API-ключ и доступ или выбери другую модель.")
+        log.warning("%s: HTTP 429", provider)
+        raise AIError("Лимит сервиса исчерпан. Попробуй позже.")
+    if r.status_code in (401, 402, 403, 404):
+        log.warning("%s: HTTP %s", provider, r.status_code)
+        if provider == "OpenRouter" and r.status_code == 404:
+            with _router_catalog_lock:
+                _router_catalog["until"] = 0.0
+        raise AIError("Модель недоступна. Выбери другую: /model.")
     if r.status_code == 413:
         raise AIError("Слишком длинный диалог. Отправь /clear и спроси ещё раз.")
     if r.status_code != 200:
@@ -491,38 +520,6 @@ def _provider_post(provider, url, headers, payload, timeout=120):
         return r.json()
     except ValueError:
         raise AIError(f"{provider} вернул непонятный ответ.") from None
-
-
-def _content_for(messages, provider):
-    """Convert the existing text and data-URI image parts to each provider's schema."""
-    result = []
-    for msg in messages:
-        role = msg.get("role")
-        if role not in {"user", "assistant"}:
-            raise AIError("Неподдерживаемый тип сообщения.")
-        raw = msg.get("content")
-        if isinstance(raw, str):
-            result.append({"role": role, "content": raw})
-            continue
-        if not isinstance(raw, list) or role != "user":
-            raise AIError("Неподдерживаемый формат сообщения.")
-        parts = []
-        for part in raw:
-            if part.get("type") == "text":
-                parts.append({"type": "input_text" if provider == "openai" else "text", "text": part["text"]})
-            elif part.get("type") == "image_url":
-                uri = part.get("image_url", {}).get("url", "")
-                if provider == "openai":
-                    parts.append({"type": "input_image", "image_url": uri})
-                else:
-                    match = re.fullmatch(r"data:(image/(?:jpeg|png|gif|webp));base64,([A-Za-z0-9+/=]+)", uri)
-                    if not match:
-                        raise AIError("Claude не поддерживает этот формат изображения.")
-                    parts.append({"type": "image", "source": {"type": "base64", "media_type": match[1], "data": match[2]}})
-            else:
-                raise AIError("Выбранная модель пока не поддерживает этот тип файла.")
-        result.append({"role": role, "content": parts})
-    return result
 
 
 def _ask_free_chat(messages, system, model, provider, max_tokens):
@@ -536,8 +533,9 @@ def _ask_free_chat(messages, system, model, provider, max_tokens):
         if model == "openai/gpt-oss-120b":
             payload["reasoning_effort"] = "low"
     elif provider == "openrouter":
-        if model not in {m["model"] for m in MODES.values() if m["provider"] == "openrouter"} or not model.endswith(":free"):
-            raise AIError("Недопустимая модель OpenRouter: разрешена только бесплатная :free версия.")
+        if (model not in {m["model"] for m in MODES.values() if m["provider"] == "openrouter"}
+                or model not in openrouter_free_ids() or not model.endswith(":free")):
+            raise AIError("Бесплатная модель временно недоступна. /model")
         url = "https://openrouter.ai/api/v1/chat/completions"
         payload = {"model": model, "messages": [{"role": "system", "content": system}] + messages,
                    "max_tokens": min(max_tokens + 1000, 3500),
@@ -554,13 +552,31 @@ def _ask_free_chat(messages, system, model, provider, max_tokens):
     except (ValueError, KeyError, IndexError, AttributeError):
         raise AIError(f"{name} вернул непонятный ответ. Попробуй ещё раз.") from None
 
-def _ask_anthropic(messages, system, model, max_tokens):
-    payload = {"model": model, "system": system,
-               "messages": _content_for(messages, "anthropic"), "max_tokens": max_tokens + 3000}
-    data = _provider_post("Anthropic", "https://api.anthropic.com/v1/messages",
-                          {"x-api-key": ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01"}, payload)
-    text = "\n".join(block.get("text", "") for block in data.get("content", []) if block.get("type") == "text")
-    return text, "length" if data.get("stop_reason") == "max_tokens" else data.get("stop_reason")
+def _ask_cloudflare(messages, system, model, max_tokens):
+    if not cloudflare_ready():
+        raise AIError("Модель пока не подключена.")
+    if model not in {m["model"] for m in MODES.values() if m["provider"] == "cloudflare"}:
+        raise AIError("Модель недоступна.")
+    if any(not isinstance(msg.get("content"), str) for msg in messages):
+        raise AIError("Для фото выбери Gemini: /model.")
+    url = f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{model}"
+    payload = {"messages": [{"role": "system", "content": system}] + messages,
+               "max_tokens": min(max_tokens, 4000), "stream": False}
+    # The GLM model can consume output tokens on hidden reasoning. Limit this
+    # explicitly to leave room for the visible answer.
+    if model == "@cf/zai-org/glm-4.7-flash":
+        payload["max_tokens"] = min(max_tokens + 1000, 5000)
+    data = _provider_post("Cloudflare", url, {"Authorization": f"Bearer {CF_API_TOKEN}"}, payload)
+    try:
+        if data.get("success") is not True:
+            raise ValueError
+        result = data["result"]
+        if isinstance(result.get("response"), str):
+            return result["response"], result.get("finish_reason")
+        choice = result["choices"][0]
+        return choice["message"].get("content") or "", choice.get("finish_reason")
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError):
+        raise AIError("Модель временно недоступна.") from None
 
 
 def _ask_gemini(messages, system, model, effort, max_tokens):
@@ -601,10 +617,8 @@ def ask_ai_full(messages, system=None, model=None, extra=None, max_tokens=3000):
     effort = (extra or {}).get("reasoning_effort")
     if provider in {"groq", "openrouter"}:
         text, finish = _ask_free_chat(messages, system, model, provider, max_tokens)
-    elif provider == "anthropic":
-        if not ENABLE_CLAUDE_API:
-            raise AIError("Платный API Claude не включён.")
-        text, finish = _ask_anthropic(messages, system, model, max_tokens)
+    elif provider == "cloudflare":
+        text, finish = _ask_cloudflare(messages, system, model, max_tokens)
     else:
         text, finish = _ask_gemini(messages, system, model, effort, max_tokens)
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
@@ -996,8 +1010,7 @@ def quota_block(message, kind):
         kb.add(InlineKeyboardButton(f"⭐ Премиум — {PREMIUM_STARS} звёзд", callback_data="buy:stars"))
         label = "запросов к сильным моделям" if kind == "strong" else "текстовых сообщений"
         bot.reply_to(message, f"Ты использовал все {limit} бесплатных {label} за сегодня. "
-                     "Оформи премиум для большего лимита или дождись 00:00 UTC (06:00 в Кыргызстане). "
-                     "Смена модели не сбрасывает общий счётчик.", reply_markup=kb)
+                     "Сброс в 06:00 (КР). Premium: /buy.", reply_markup=kb)
     else:
         bot.reply_to(message, f"На сегодня лимит ({tier}): {LIMIT_LABELS[kind]} — {limit} в день. "
                      "Завтра он обновится. Больше можно через /buy.")
@@ -1345,8 +1358,9 @@ def modes_menu(uid):
     current = mode_for(uid)
     kb = InlineKeyboardMarkup(row_width=1)
     for key, mode in MODES.items():
-        unavailable = mode_unavailable(uid, key)
-        mark = ("✅ " if key == current else "") + ("🔒 " if unavailable else "")
+        if mode_unavailable(uid, key):
+            continue
+        mark = "✅ " if key == current else ""
         kb.add(InlineKeyboardButton(mark + mode["title"], callback_data=f"mode:{key}"))
     return kb
 
@@ -1358,10 +1372,7 @@ def cmd_model(message):
     uid = message.from_user.id
     allowance = ("Тариф VIP" if is_vip(uid) else
                  f"Осталось сегодня: {max(0, limits_for(uid)['text'] - used_today(uid, 'text'))}/{limits_for(uid)['text']} сообщений")
-    bot.reply_to(message, "🧠 Выбери модель.\n" + allowance +
-                  "\n\n🔒 — недоступно. Claude требует отдельного платного API. "
-                  "Лимит общий для всех моделей; у API свои ограничения. "
-                  "Запрос и контекст передаются выбранному ИИ. /clear — очистить память.",
+    bot.reply_to(message, "🧠 Выбери модель\n" + allowance + "\nКонтекст отправляется выбранному ИИ.",
                  reply_markup=modes_menu(uid))
 
 
@@ -1385,7 +1396,7 @@ def on_mode_button(call):
         return
     changed = key != mode_for(call.from_user.id)
     set_mode(call.from_user.id, key)
-    bot.answer_callback_query(call.id, f"Выбрано: {MODES[key]['title']} | {MODES[key]['model']}")
+    bot.answer_callback_query(call.id, f"Выбрано: {MODES[key]['title']}")
     if changed:  # иначе Telegram вернёт ошибку «message is not modified»
         try:
             bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id,
@@ -1552,16 +1563,10 @@ def cmd_start(message):
     remember_user(message)
     bot.reply_to(
         message,
-        f"Привет! Я {BOT_NAME} 👋\n"
-        "ИИ для учёбы, работы и творчества.\n\n"
-        "💬 Напиши вопрос или отправь фото, видео, голосовое.\n"
-        "🎨 /img — нарисовать картинку\n"
-        "🧠 /model — выбрать ИИ\n"
-        "📚 /prompts — шаблоны\n"
-        "⭐ /buy — Premium\n"
-        "/status — лимиты · /clear — очистить память\n"
-        "/demo — примеры · /site — заказать бота"
-        + (f"\n{STUDIO_URL}" if payload[0].split("@")[0].lower() == "/help" else ""),
+        f"Привет! Я {BOT_NAME} 👋\nНапиши вопрос или отправь фото.\n"
+        "/img — картинка · /status — лимиты\n"
+        "/clear — память · /help — команды"
+        + (f"\n/model · /prompts · /buy · /demo · /site\n{STUDIO_URL}" if payload[0].split("@")[0].lower() == "/help" else ""),
         reply_markup=main_keyboard(message.chat.id),
     )
 
@@ -1572,7 +1577,7 @@ def cmd_clear(message):
         return
     with chat_locks[message.chat.id]:
         forget_chat(message.chat.id)
-    bot.reply_to(message, "Готово, я всё забыл — и диалог, и сводку.")
+    bot.reply_to(message, "Память очищена.")
 
 
 @bot.message_handler(commands=["img", "draw", "imagine"])
@@ -1642,17 +1647,14 @@ def terms_text():
     return (
         "⭐ MagOne Premium\n"
         f"{PREMIUM_STARS} звёзд • {PREMIUM_DAYS} дней • без автопродления\n\n"
-        "Для тех, кто пользуется ИИ каждый день и хочет поддержать развитие MagOne.\n\n"
-        "Бесплатно → Premium (личные лимиты бота)\n"
-        f"💬 Сообщения: {FREE_LIMITS['text']} → {PREMIUM_LIMITS['text']} в сутки\n"
-        f"🎨 Картинки: {FREE_LIMITS['image']} → {PREMIUM_LIMITS['image']} в сутки\n"
-        f"📷 Фото и видео: {FREE_LIMITS['vision']} → {PREMIUM_LIMITS['vision']} в сутки\n"
-        f"🎙 Голосовые: {FREE_LIMITS['voice']} → {PREMIUM_LIMITS['voice']} в сутки\n"
-        f"📚 Личные шаблоны: {FREE_PROMPT_SLOTS} → {PREMIUM_PROMPT_SLOTS}\n\n"
-        f"Текстовый счётчик общий для всех моделей; предел сильных: {FREE_LIMITS['strong']}/{PREMIUM_LIMITS['strong']}. "
-        "API провайдеров имеют общие лимиты и могут временно быть недоступны; Premium их не снимает. "
-        "Картинки также ограничены общим бесплатным бюджетом. Claude не включён, если отдельно не подключён. "
-        "Лимиты обновляются в 00:00 UTC (06:00 в Кыргызстане).\n\n"
+        "Лимиты в сутки (обычный → Premium):\n"
+        f"💬 Сообщения: {FREE_LIMITS['text']} → {PREMIUM_LIMITS['text']}\n"
+        f"🧠 Сильные модели: {FREE_LIMITS['strong']} → {PREMIUM_LIMITS['strong']}\n"
+        f"🎨 Картинки: {FREE_LIMITS['image']} → {PREMIUM_LIMITS['image']}\n"
+        f"📷 Фото/видео: {FREE_LIMITS['vision']} → {PREMIUM_LIMITS['vision']}\n"
+        f"🎙 Голос: {FREE_LIMITS['voice']} → {PREMIUM_LIMITS['voice']}\n"
+        f"📚 Шаблоны: {FREE_PROMPT_SLOTS} → {PREMIUM_PROMPT_SLOTS}\n\n"
+        "Общий лимит текста; лимиты API и картинок действуют отдельно. Сброс в 06:00 (КР).\n"
         f"Помощь с оплатой и возвратами: {PAYMENT_SUPPORT} или /paysupport."
     )
 
@@ -1791,11 +1793,10 @@ def cmd_status(message):
         lines.insert(0, f"Тариф: премиум до {premium_until_text(uid)}")
     else:
         lines.insert(0, "Тариф: бесплатный")
-        lines.insert(1, f"💬 Осталось сегодня: {max(0, lim['text'] - used_today(uid, 'text'))} сообщений")
+        # Remaining allowance is shown in /model; avoid repetition here.
         if stars_enabled():
-            lines.append(f"⭐ Premium: {PREMIUM_STARS} звёзд за {PREMIUM_DAYS} дней — /buy.")
-    lines.append("Текстовый лимит общий для всех моделей; лимиты API провайдеров действуют отдельно.")
-    lines.append(image_status())
+            lines.append("⭐ /buy — Premium")
+    lines.append("Сброс в 06:00 (КР). Лимиты API действуют отдельно.")
     bot.reply_to(message, "\n".join(lines))
 
 
@@ -1828,17 +1829,11 @@ def cmd_prompts(message):
     uid = message.from_user.id
     with quota_lock:
         items = list(quota_state.setdefault("prompts", {}).get(str(uid), {}).items())
-    lines = ["📚 Библиотека запросов", "Готовые шаблоны: скопируй, подставь свои данные и отправь ИИ.",
-             *[f"• {title}: {prompt}" for title, prompt in PROMPT_EXAMPLES],
-             f"\nТвои шаблоны: {len(items)}/{prompt_slots(uid)}. Сохраняй часто используемые запросы."]
+    lines = [f"📚 Твои шаблоны: {len(items)}/{prompt_slots(uid)}"]
     for name, _ in items:
         lines.append(f"• {name} — /prompt {name}")
-    lines += ["\nСохранить: /saveprompt название | текст",
-              "Открыть: /prompt название",
-              "Удалить: /delprompt название",
-              "Шаблоны остаются доступны после окончания Premium. Не сохраняй пароли и ключи."]
-    if not (is_vip(uid) or is_premium(uid)) and stars_enabled():
-        lines.append(f"⭐ С Premium можно сохранить до {PREMIUM_PROMPT_SLOTS} личных шаблонов — /buy.")
+    lines += ["\nПример: Объясни тему простыми словами.", "/saveprompt название | текст", "/prompt название", "/delprompt название",
+              "Не сохраняй пароли и ключи."]
     bot.reply_to(message, "\n".join(lines))
 
 
