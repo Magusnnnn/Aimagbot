@@ -328,23 +328,23 @@ def looks_like_code(text):
 # Google и Groq бесплатны в рамках Free Tier / Free Plan соответствующего API-аккаунта.
 # OpenRouter — только конкретный ID :free, без платного fallback.
 MODES = {
-    "fast": {"title": "🔷 Gemini — бесплатно", "provider": "gemini", "model": MODEL,
+    "fast": {"title": "🔷 Gemini", "provider": "gemini", "model": MODEL,
              "effort": "low", "strong": False, "vision": True, "maker": "Google"},
-    "gpt": {"title": "🟢 GPT — бесплатно", "provider": "groq", "model": "openai/gpt-oss-120b",
+    "gpt": {"title": "🟢 GPT-OSS", "provider": "groq", "model": "openai/gpt-oss-120b",
             "effort": "low", "strong": True, "vision": False, "maker": "OpenAI"},
-    "qwen": {"title": "🟣 Qwen — бесплатно", "provider": "groq", "model": "qwen/qwen3.8-27b",
+    "qwen": {"title": "🟣 Qwen", "provider": "groq", "model": "qwen/qwen3.8-27b",
              "effort": None, "strong": True, "vision": False, "maker": "Alibaba"},
-    "glm": {"title": "🔵 GLM — бесплатно", "provider": "openrouter", "model": "z-ai/glm-5.3:free",
+    "glm": {"title": "🔵 GLM", "provider": "openrouter", "model": "z-ai/glm-5.3:free",
             "effort": None, "strong": True, "vision": False, "maker": "Z.ai"},
-    "deepseek": {"title": "🐋 DeepSeek — бесплатно", "provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214:free",
+    "deepseek": {"title": "🐋 DeepSeek", "provider": "openrouter", "model": "deepseek/deepseek-v4.1-flash-1214:free",
                   "effort": None, "strong": True, "vision": False, "maker": "DeepSeek"},
-    "kimi": {"title": "🌙 Kimi — бесплатно", "provider": "openrouter", "model": "moonshotai/kimi-k2.6:free",
+    "kimi": {"title": "🌙 Kimi", "provider": "openrouter", "model": "moonshotai/kimi-k2.6:free",
                "effort": None, "strong": True, "vision": False, "maker": "Moonshot AI"},
-    "llama": {"title": "🦙 Llama — бесплатно", "provider": "openrouter", "model": "meta-llama/llama-3.3-70b-instruct:free",
+    "llama": {"title": "🦙 Llama", "provider": "openrouter", "model": "meta-llama/llama-3.3-70b-instruct:free",
                 "effort": None, "strong": True, "vision": False, "maker": "Meta"},
-    "nemotron": {"title": "🟩 Nemotron — бесплатно", "provider": "openrouter", "model": "nvidia/nemotron-3.5-super-vl:free",
+    "nemotron": {"title": "🟩 Nemotron", "provider": "openrouter", "model": "nvidia/nemotron-3.5-super-vl:free",
                    "effort": None, "strong": True, "vision": False, "maker": "NVIDIA"},
-    "claude": {"title": "🟠 Claude — платный API", "provider": "anthropic", "model": "claude-haiku-5-5",
+    "claude": {"title": "🟠 Claude", "provider": "anthropic", "model": "claude-haiku-5-5",
                "effort": None, "strong": True, "vision": True, "maker": "Anthropic"},
 }
 DEFAULT_MODE = "fast"
@@ -1356,15 +1356,12 @@ def cmd_model(message):
     if not guard(message):
         return
     uid = message.from_user.id
-    allowance = ("Безлимит VIP в боте" if is_vip(uid) else
-                 f"Сообщения: {used_today(uid, 'text')}/{limits_for(uid)['text']} за сегодня.")
-    bot.reply_to(message, "Выбери ИИ-модель.\n" + allowance +
-                 "\nБесплатные API: Gemini, GPT-OSS от OpenAI, Qwen, DeepSeek, Kimi, Llama, GLM и Nemotron. "
-                 "Работают в пределах бесплатных тарифов провайдеров. Claude — отдельный платный API, не бесплатная модель. "
-                 "🔒 — ключ пока не подключён или доступ ограничен. В MagOne 25 сообщений в сутки бесплатно (общий счётчик при смене модели); "
-                 "больше — /buy. Фото и видео: Gemini; голосовые распознаются Gemini. Генерация картинок — отдельно. "
-                 "Выбранному API отправляются сообщения и контекст диалога; /clear очищает память бота. "
-                 "Не отправляй пароли, ключи и личные данные. У провайдеров есть собственные общие ограничения.",
+    allowance = ("Тариф VIP" if is_vip(uid) else
+                 f"Осталось сегодня: {max(0, limits_for(uid)['text'] - used_today(uid, 'text'))}/{limits_for(uid)['text']} сообщений")
+    bot.reply_to(message, "🧠 Выбери модель.\n" + allowance +
+                  "\n\n🔒 — недоступно. Claude требует отдельного платного API. "
+                  "Лимит общий для всех моделей; у API свои ограничения. "
+                  "Запрос и контекст передаются выбранному ИИ. /clear — очистить память.",
                  reply_markup=modes_menu(uid))
 
 
@@ -1555,21 +1552,16 @@ def cmd_start(message):
     remember_user(message)
     bot.reply_to(
         message,
-        f"Привет! Я {BOT_NAME} 👋\n\n"
-        "Пиши вопросы, присылай фото, голосовые и видео — я пойму.\n"
-        "Помогаю с кодом: опиши задачу или пришли свой код — напишу и исправлю.\n"
-        "Нарисовать: /img описание или «нарисуй …».\n"
-        f"{image_status()}\n\n"
-        "/model или кнопка «🧠 Выбрать» — модель ответа\n"
-        "/status — мои лимиты и тариф\n"
-        "/demo — примеры Telegram-ботов: запись и магазин\n"
-        "/site — NeuroForge Studio, заказать бота\n"
-        f"/buy — MagOne Premium: больше возможностей на {PREMIUM_DAYS} дней\n"
-        "/prompts — готовые и личные шаблоны запросов\n"
-        "/clear — стереть память нашего диалога\n\n"
-        f"🌐 {STUDIO_URL}\n\n"
-        "Совет: в запросе к ИИ укажи задачу, контекст и желаемый результат. "
-        "Например, «Объясни тему 7 класса на 3 примерах» или «Проверь код и найди ошибки».",
+        f"Привет! Я {BOT_NAME} 👋\n"
+        "ИИ для учёбы, работы и творчества.\n\n"
+        "💬 Напиши вопрос или отправь фото, видео, голосовое.\n"
+        "🎨 /img — нарисовать картинку\n"
+        "🧠 /model — выбрать ИИ\n"
+        "📚 /prompts — шаблоны\n"
+        "⭐ /buy — Premium\n"
+        "/status — лимиты · /clear — очистить память\n"
+        "/demo — примеры · /site — заказать бота"
+        + (f"\n{STUDIO_URL}" if payload[0].split("@")[0].lower() == "/help" else ""),
         reply_markup=main_keyboard(message.chat.id),
     )
 
